@@ -10,6 +10,10 @@ use crate::geometry::denormalize;
 use crate::keymap::os_key;
 use crate::monitor::Monitor;
 
+/// Most lines one `Scroll` message may scroll. Backends loop per line, so an
+/// unbounded value from the peer would stall the input thread.
+pub const MAX_SCROLL_LINES: i32 = 50;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
     Left,
@@ -90,6 +94,8 @@ impl<B: InputBackend> Injector<B> {
                 let (rx, ry) = (self.scroll_rest.0 + dx, self.scroll_rest.1 + dy);
                 let (sx, sy) = (rx.trunc(), ry.trunc());
                 self.scroll_rest = (rx - sx, ry - sy);
+                let max = MAX_SCROLL_LINES as f32;
+                let (sx, sy) = (sx.clamp(-max, max), sy.clamp(-max, max));
                 if sx == 0.0 && sy == 0.0 {
                     return Ok(());
                 }

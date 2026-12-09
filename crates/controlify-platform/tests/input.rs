@@ -114,6 +114,17 @@ fn scroll_accumulates_fractions() {
 }
 
 #[test]
+fn huge_scroll_is_clamped() {
+    use controlify_platform::input::MAX_SCROLL_LINES;
+    let (mut inj, rec) = injector();
+    inj.apply(&Msg::Scroll { dx: -1e9, dy: 1e9 }).unwrap();
+    assert_eq!(rec.take(), vec![Call::Scroll(-MAX_SCROLL_LINES, MAX_SCROLL_LINES)]);
+    // The excess is dropped, not carried into later messages.
+    inj.apply(&Msg::Scroll { dx: 0.0, dy: 0.5 }).unwrap();
+    assert_eq!(rec.take(), vec![]);
+}
+
+#[test]
 fn release_all_frees_held_input() {
     let (mut inj, rec) = injector();
     inj.apply(&Msg::Key {
