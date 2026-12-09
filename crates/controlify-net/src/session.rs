@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -21,6 +21,11 @@ use crate::secure::{SecureChannel, SecureReader, SecureWriter, handshake_initiat
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CLIPBOARD: usize = 1024 * 1024;
+/// Events buffered for the app; a full queue stops the reader, so TCP backpressure
+/// reaches the peer instead of memory growing without bound.
+const EVENT_QUEUE: usize = 64;
+/// How long `close()` waits for `Bye` to go out before closing the socket anyway.
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
@@ -92,7 +97,7 @@ impl Session {
             remote_public: ch.remote_public(),
         });
         let (reader, writer) = ch.into_split();
-        let (events, rx) = mpsc::channel();
+        let (events, rx) = mpsc::sync_channel(EVENT_QUEUE);
         let w = inner.clone();
         thread::spawn(move || write_loop(&w, writer));
         let r = inner.clone();
@@ -145,6 +150,12 @@ impl Session {
         // Set before queueing Bye: the reader may see the socket close as soon as Bye is out.
         self.inner.closing_locally.store(true, Ordering::SeqCst);
         let _ = self.send(Msg::Bye);
+        // A peer that stopped reading blocks the writer; close regardless.
+        let inner = self.inner.clone();
+        thread::spawn(move || {
+            thread::sleep(CLOSE_GRACE);
+            inner.shut();
+        });
     }
 }
 
@@ -189,19 +200,23 @@ fn write_loop(inner: &Inner, mut writer: SecureWriter) {
     }
 }
 
-fn read_loop(inner: &Inner, mut reader: SecureReader, events: Sender<SessionEvent>) {
+fn read_loop(inner: &Inner, mut reader: SecureReader, events: SyncSender<SessionEvent>) {
     let mut reassembler = Reassembler::new();
     while let Ok(chunk) = reader.recv() {
         let msg = match reassembler.push(&chunk) {
-            Ok(Some((_, bytes))) => match Msg::decode(&bytes) {
-                Ok(msg) => msg,
-                Err(_) => break,
+            Ok(Some((stream, bytes))) => match Msg::decode(&bytes) {
+                // A message on a foreign stream would bypass that stream's size limit.
+                Ok(msg) if msg.stream() == stream && within_limits(&msg) => msg,
+                _ => break,
             },
             Ok(None) => continue,
             Err(_) => break,
         };
         if msg == Msg::Bye {
             break;
+        }
+        if inner.closing_locally.load(Ordering::SeqCst) {
+            continue;
         }
         if events.send(SessionEvent::Msg(msg)).is_err() {
             // Nobody listens any more; keep draining until the socket closes.
@@ -211,4 +226,11 @@ fn read_loop(inner: &Inner, mut reader: SecureReader, events: Sender<SessionEven
     inner.shut();
     let by_peer = !inner.closing_locally.load(Ordering::SeqCst);
     let _ = events.send(SessionEvent::Closed { by_peer });
+}
+
+fn within_limits(msg: &Msg) -> bool {
+    match msg {
+        Msg::Clipboard { text } => text.len() <= MAX_CLIPBOARD,
+        _ => true,
+    }
 }

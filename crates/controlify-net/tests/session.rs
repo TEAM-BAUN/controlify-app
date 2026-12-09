@@ -162,3 +162,57 @@ fn peer_drop_detected() {
     drop(b);
     expect_closed_once(&arx, true);
 }
+
+fn raw_vs_session() -> (controlify_net::secure::SecureWriter, Side) {
+    let (a, b) = channels();
+    let (_reader, writer) = a.into_split();
+    // Keep the raw reader alive so the socket stays open.
+    std::mem::forget(_reader);
+    (writer, Session::from_channel(b))
+}
+
+#[test]
+fn stream_mismatch_closes_session() {
+    use controlify_net::chunk::split;
+    use controlify_net::msg::Stream;
+    let (mut raw, (_b, brx)) = raw_vs_session();
+    let smuggled = Msg::Clipboard {
+        text: "x".repeat(2 * 1024 * 1024),
+    };
+    for chunk in split(Stream::Frame, &smuggled.encode()) {
+        raw.send(&chunk).unwrap();
+    }
+    expect_closed_once(&brx, true);
+}
+
+#[test]
+fn oversized_clipboard_received_closes() {
+    use controlify_net::chunk::split;
+    use controlify_net::msg::Stream;
+    let (mut raw, (_b, brx)) = raw_vs_session();
+    let big = Msg::Clipboard {
+        text: "x".repeat(1024 * 1024 + 1),
+    };
+    for chunk in split(Stream::Clipboard, &big.encode()) {
+        raw.send(&chunk).unwrap();
+    }
+    expect_closed_once(&brx, true);
+}
+
+#[test]
+fn close_completes_when_peer_stops_reading() {
+    let (a, b) = channels();
+    // B never reads: A's writer blocks once the TCP buffers fill.
+    let (_a_peer_reader, _a_peer_writer) = b.into_split();
+    let (a, arx) = Session::from_channel(a);
+    for i in 0..800 {
+        a.send(Msg::FileData {
+            id: i,
+            bytes: vec![0u8; 60 * 1024],
+        })
+        .unwrap();
+    }
+    thread::sleep(Duration::from_millis(200));
+    a.close();
+    expect_closed_once(&arx, false);
+}
