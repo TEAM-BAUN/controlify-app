@@ -95,10 +95,23 @@ fn position(t: Text) -> usize {
         Text::VersionAvailable => 88,
         Text::UpdateCheckFailed => 89,
         Text::PeerNeedsUpdate => 90,
+        Text::Available => 91,
+        Text::ReceiveOff => 92,
+        Text::VisibleFor => 93,
+        Text::AddressPlaceholder => 94,
+        Text::InvalidAddress => 95,
+        Text::Settings => 96,
+        Text::OfflineTitle => 97,
+        Text::OfflineHint => 98,
+        Text::OsOther => 99,
+        Text::Cut => 100,
+        Text::Copy => 101,
+        Text::Paste => 102,
+        Text::SelectAll => 103,
     }
 }
 
-const VARIANTS: usize = 91;
+const VARIANTS: usize = 104;
 
 #[test]
 fn every_text_nonempty_in_both_langs() {

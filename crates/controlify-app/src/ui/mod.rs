@@ -1,7 +1,12 @@
 pub mod assets;
 pub mod bridge;
+pub mod main_window;
 pub mod model;
 pub mod theme;
+pub mod widgets {
+    pub mod icon_tile;
+    pub mod status_dot;
+}
 
 use std::mem;
 

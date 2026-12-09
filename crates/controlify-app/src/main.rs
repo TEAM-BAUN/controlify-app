@@ -5,35 +5,24 @@ use controlify_app::config::{Config, clean_device_name, config_dir};
 use controlify_app::identity_store::{KeyringStore, load_identity};
 use controlify_app::runtime::{PlatformHooks, RuntimeOptions, Timing};
 use controlify_app::text::I18n;
-use controlify_app::ui::Placeholder;
 use controlify_app::ui::assets::{AppAssets, load_fonts};
 use controlify_app::ui::bridge::{Offline, RuntimeBridge};
+use controlify_app::ui::main_window::MainWindow;
 use controlify_app::ui::model::{AppModel, RuntimePort};
 use controlify_app::ui::theme;
+use controlify_net::identity::device_id;
+use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    App, Bounds, Entity, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{App, Bounds, WeakEntity, WindowBounds, WindowOptions, px, size};
 
-/// shortcut: stand-in until `MainWindow` lands (Plan 3, Task 13). It owns
-/// the model, so the model lives as long as the main window.
-struct MainPlaceholder {
-    _model: Entity<AppModel>,
-    label: Entity<Placeholder>,
-}
-
-impl Render for MainPlaceholder {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.label.clone()
-    }
-}
-
+/// Returns the bridge and this machine's device ID.
 fn start_runtime(
     config: &Config,
     model: WeakEntity<AppModel>,
     cx: &mut App,
-) -> io::Result<RuntimeBridge> {
+) -> io::Result<(RuntimeBridge, String)> {
     let identity = load_identity(&KeyringStore::new(), &config_dir().join("identity.key"))?;
+    let id = device_id(&identity.public());
     let downloads = dirs::download_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
         .unwrap_or_default();
@@ -47,7 +36,7 @@ fn start_runtime(
         timing: Timing::default(),
         quality: config.quality.clone(),
     };
-    RuntimeBridge::start(opts, model, cx)
+    Ok((RuntimeBridge::start(opts, model, cx)?, id))
 }
 
 fn main() {
@@ -63,15 +52,13 @@ fn main() {
             }
             theme::apply(cx);
             cx.set_global(I18n(config.lang));
-            let model = cx.new(|cx| {
-                let port: Rc<dyn RuntimePort> = match start_runtime(&config, cx.weak_entity(), cx) {
-                    Ok(bridge) => Rc::new(bridge),
-                    Err(err) => {
-                        log::error!("runtime not started, running offline: {err}");
-                        Rc::new(Offline)
-                    }
-                };
-                AppModel::new(port, config)
+            let model = cx.new(|cx| match start_runtime(&config, cx.weak_entity(), cx) {
+                Ok((bridge, id)) => AppModel::new(Rc::new(bridge), config).with_device_id(id),
+                Err(err) => {
+                    log::error!("runtime not started, running offline: {err}");
+                    let port: Rc<dyn RuntimePort> = Rc::new(Offline);
+                    AppModel::new(port, config)
+                }
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -79,18 +66,10 @@ fn main() {
                     size(px(760.), px(720.)),
                     cx,
                 ))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Controlify".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
+                ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, move |_, cx| {
-                let label = cx.new(|_| Placeholder::new("Controlify 2.0"));
-                cx.new(|_| MainPlaceholder {
-                    _model: model,
-                    label,
-                })
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| MainWindow::new(model, window, cx))
             })
             .detach_and_log_err(cx);
         });

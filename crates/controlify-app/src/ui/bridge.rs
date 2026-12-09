@@ -75,4 +75,8 @@ impl RuntimePort for Offline {
     fn take_frame(&self) -> Option<Bgra> {
         None
     }
+
+    fn is_offline(&self) -> bool {
+        true
+    }
 }

@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use controlify_net::msg::{Mode, MonitorInfo, ViewOnlyReason};
 use controlify_platform::jpeg::Bgra;
@@ -18,11 +18,17 @@ use crate::config::Config;
 use crate::runtime::{
     Failure, FileUpdate, PeerView, Requester, RuntimeCommand, RuntimeEvent, Target,
 };
+use crate::visibility::RECEIVE_WINDOW;
 
 /// The runtime as the UI sees it; tests substitute a fake.
 pub trait RuntimePort {
     fn send(&self, cmd: RuntimeCommand);
     fn take_frame(&self) -> Option<Bgra>;
+
+    /// True when the runtime did not start and every command is dropped.
+    fn is_offline(&self) -> bool {
+        false
+    }
 }
 
 /// The main window's modal state.
@@ -156,7 +162,12 @@ pub struct AppModel {
     config: Config,
     /// True when this machine has both permissions remote control needs.
     permissions_granted: fn() -> bool,
+    /// 8 Crockford characters (shown as `XXXX-XXXX`); `None` when the
+    /// identity could not be loaded.
+    device_id: Option<String>,
     receiving: bool,
+    /// When receiving last turned on.
+    receiving_since: Option<Instant>,
     addr: Option<SocketAddr>,
     peers: Vec<PeerView>,
     selected: Option<String>,
@@ -180,7 +191,9 @@ impl AppModel {
             port,
             config,
             permissions_granted: remote_permissions_granted,
+            device_id: None,
             receiving: false,
+            receiving_since: None,
             addr: None,
             peers: Vec::new(),
             selected: None,
@@ -204,6 +217,12 @@ impl AppModel {
         self
     }
 
+    /// This machine's device ID, as `controlify_net::identity::device_id` gives it.
+    pub fn with_device_id(mut self, id: String) -> Self {
+        self.device_id = Some(id);
+        self
+    }
+
     /// Replaces how replaced frames are freed (tests).
     pub fn set_image_drop(&mut self, drop_image: ImageDrop) {
         self.drop_image = drop_image;
@@ -217,6 +236,11 @@ impl AppModel {
     ) {
         match ev {
             RuntimeEvent::Receiving { on, addr } => {
+                if !on {
+                    self.receiving_since = None;
+                } else if !self.receiving {
+                    self.receiving_since = Some(Instant::now());
+                }
                 self.receiving = on;
                 self.addr = addr;
             }
@@ -378,7 +402,10 @@ impl AppModel {
     /// A selected compatible, non-busy peer or a valid address, with no
     /// request or session in progress.
     pub fn can_connect(&self) -> bool {
-        self.target().is_some() && self.overlay == Overlay::None && self.session.is_none()
+        !self.is_offline()
+            && self.target().is_some()
+            && self.overlay == Overlay::None
+            && self.session.is_none()
     }
 
     fn target(&self) -> Option<Target> {
@@ -449,6 +476,21 @@ impl AppModel {
 
     pub fn receiving(&self) -> bool {
         self.receiving
+    }
+
+    /// Time until receiving turns itself off; `None` while not receiving.
+    pub fn receiving_left(&self) -> Option<Duration> {
+        self.receiving_since
+            .map(|since| RECEIVE_WINDOW.saturating_sub(since.elapsed()))
+    }
+
+    /// The runtime did not start: nothing can be received or sent.
+    pub fn is_offline(&self) -> bool {
+        self.port.is_offline()
+    }
+
+    pub fn device_id(&self) -> Option<&str> {
+        self.device_id.as_deref()
     }
 
     /// This machine's LAN address while receiving.

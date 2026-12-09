@@ -131,6 +131,20 @@ pub enum Text {
     UpdateCheckFailed,
     /// `{name}`
     PeerNeedsUpdate,
+    Available,
+    ReceiveOff,
+    /// `{time}`
+    VisibleFor,
+    AddressPlaceholder,
+    InvalidAddress,
+    Settings,
+    OfflineTitle,
+    OfflineHint,
+    OsOther,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
 }
 
 impl Text {
@@ -226,6 +240,19 @@ impl Text {
         Text::VersionAvailable,
         Text::UpdateCheckFailed,
         Text::PeerNeedsUpdate,
+        Text::Available,
+        Text::ReceiveOff,
+        Text::VisibleFor,
+        Text::AddressPlaceholder,
+        Text::InvalidAddress,
+        Text::Settings,
+        Text::OfflineTitle,
+        Text::OfflineHint,
+        Text::OsOther,
+        Text::Cut,
+        Text::Copy,
+        Text::Paste,
+        Text::SelectAll,
     ];
 }
 
@@ -356,6 +383,23 @@ fn en(t: Text) -> &'static str {
         Text::PeerNeedsUpdate => {
             "{name} runs a different Controlify version. Both computers need the same version."
         }
+        Text::Available => "Available",
+        Text::ReceiveOff => "Off",
+        Text::VisibleFor => "Visible for {time}",
+        Text::AddressPlaceholder => "IP address or host:port",
+        Text::InvalidAddress => {
+            "Enter an IP address or host name, with an optional port from 1 to 65535."
+        }
+        Text::Settings => "Settings",
+        Text::OfflineTitle => "Networking didn't start",
+        Text::OfflineHint => {
+            "This computer can't receive requests or connect. Restart Controlify to try again."
+        }
+        Text::OsOther => "Other",
+        Text::Cut => "Cut",
+        Text::Copy => "Copy",
+        Text::Paste => "Paste",
+        Text::SelectAll => "Select All",
     }
 }
 
@@ -492,6 +536,23 @@ fn tr(t: Text) -> &'static str {
         Text::PeerNeedsUpdate => {
             "{name} farklı bir Controlify sürümü kullanıyor. İki bilgisayarda da aynı sürüm olmalı."
         }
+        Text::Available => "Müsait",
+        Text::ReceiveOff => "Kapalı",
+        Text::VisibleFor => "{time} daha görünür",
+        Text::AddressPlaceholder => "IP adresi veya ana makine:port",
+        Text::InvalidAddress => {
+            "Bir IP adresi veya ana makine adı girin. Port isteğe bağlıdır, 1 ile 65535 arasında olmalı."
+        }
+        Text::Settings => "Ayarlar",
+        Text::OfflineTitle => "Ağ başlatılamadı",
+        Text::OfflineHint => {
+            "Bu bilgisayar istek alamaz ve bağlanamaz. Yeniden denemek için Controlify'ı yeniden başlatın."
+        }
+        Text::OsOther => "Diğer",
+        Text::Cut => "Kes",
+        Text::Copy => "Kopyala",
+        Text::Paste => "Yapıştır",
+        Text::SelectAll => "Tümünü Seç",
     }
 }
 
