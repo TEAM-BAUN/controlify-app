@@ -10,7 +10,7 @@ use controlify_app::config::Config;
 use controlify_app::runtime::{Requester, RuntimeCommand, RuntimeEvent};
 use controlify_app::text::{I18n, Lang};
 use controlify_app::ui::model::AppModel;
-use controlify_app::ui::notifier::NotifierWindow;
+use controlify_app::ui::notifier::{NotifierWindow, notifier_height};
 use controlify_app::ui::theme;
 use controlify_net::msg::Mode;
 use controlify_platform::permissions::{Capabilities, Limitation};
@@ -165,6 +165,8 @@ fn alert_follows_the_platform_note(cx: &mut TestAppContext) {
 
 /// The window opens at an estimate and then fits its content, so End session
 /// always sits one padding (16 px) above the bottom edge, wrapped text or not.
+/// The estimate is never shorter than the fit: it is all a platform that
+/// ignores `resize` would show.
 #[gpui_kit::test]
 fn window_fits_its_content(cx: &mut TestAppContext) {
     let windows = Capabilities {
@@ -172,20 +174,35 @@ fn window_fits_its_content(cx: &mut TestAppContext) {
         input: true,
         note: Some(Limitation::WindowsElevatedWindows),
     };
-    for (mode, caps) in [
-        (Mode::RemoteControl, windows),
-        (Mode::RemoteControl, MAC),
-        (Mode::FileTransfer, MAC),
-    ] {
-        let o = open(mode, caps, cx);
-        cx.update_window(o.window.into(), |_, window, cx| window.render_frame(cx))
+    let wayland = Capabilities {
+        capture: true,
+        input: false,
+        note: Some(Limitation::WaylandViewOnly),
+    };
+    for lang in [Lang::En, Lang::Tr] {
+        for (mode, caps) in [
+            (Mode::RemoteControl, windows),
+            (Mode::RemoteControl, wayland),
+            (Mode::RemoteControl, MAC),
+            (Mode::FileTransfer, MAC),
+        ] {
+            let estimate = notifier_height(&mode, caps);
+            let o = open(mode, caps, cx);
+            cx.update(|cx| cx.set_global(I18n(lang)));
+            cx.update_window(o.window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            cx.update_window(o.window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let height = window.bounds().size.height;
+                let bottom = window.find("end-session").bounds().bottom();
+                assert_eq!(height - bottom, px(16.), "{lang:?} {caps:?}");
+                assert!(
+                    estimate >= height,
+                    "{lang:?} {caps:?}: {estimate:?} < {height:?}"
+                );
+            })
             .unwrap();
-        cx.run_until_parked();
-        cx.update_window(o.window.into(), |_, window, cx| {
-            window.render_frame(cx);
-            let bottom = window.find("end-session").bounds().bottom();
-            assert_eq!(window.bounds().size.height - bottom, px(16.));
-        })
-        .unwrap();
+        }
     }
 }

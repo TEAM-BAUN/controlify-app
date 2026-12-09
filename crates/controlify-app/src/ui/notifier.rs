@@ -32,10 +32,10 @@ pub fn notifier_height(mode: &Mode, caps: Capabilities) -> Pixels {
     let mut height = 148.;
     if *mode == Mode::RemoteControl {
         if caps.input {
-            height += 64.;
+            height += 76.;
         }
         if caps.note.is_some() {
-            height += 72.;
+            height += 80.;
         }
     }
     px(height)
