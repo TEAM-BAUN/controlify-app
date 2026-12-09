@@ -1,0 +1,407 @@
+//! The remote-control viewer (Figma `13:364`; view-only header `13:420`).
+//! The header reads [`AppModel`]; the remote screen and its input are a
+//! [`RemoteSurface`], which alone redraws per frame.
+
+use std::time::Duration;
+
+use controlify_net::msg::{MonitorInfo, Msg, Quality, ViewOnlyReason};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme, Icon, IndexPath, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex,
+};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, Context, Entity, Focusable as _, SharedString, Subscription, Task, TestSupportExt as _,
+    Window, div, px,
+};
+
+use crate::runtime::RuntimeCommand;
+use crate::text::{Text, fill, t};
+use crate::ui::WindowManager;
+use crate::ui::main_window::chip;
+use crate::ui::model::{AppModel, WindowIntent};
+use crate::ui::remote_surface::RemoteSurface;
+use crate::ui::theme::MONO_FONT;
+
+#[derive(Clone)]
+struct MonitorItem {
+    label: SharedString,
+    id: u32,
+}
+
+impl SelectItem for MonitorItem {
+    type Value = u32;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &u32 {
+        &self.id
+    }
+}
+
+#[derive(Clone)]
+struct QualityItem {
+    label: SharedString,
+    quality: Quality,
+}
+
+impl SelectItem for QualityItem {
+    type Value = Quality;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Quality {
+        &self.quality
+    }
+}
+
+pub struct ViewerWindow {
+    model: Entity<AppModel>,
+    surface: Entity<RemoteSurface>,
+    monitor_select: Entity<SelectState<Vec<MonitorItem>>>,
+    quality_select: Entity<SelectState<Vec<QualityItem>>>,
+    /// The monitor list the select shows.
+    monitors: Vec<MonitorInfo>,
+    /// The monitor shown; primary until the user picks another.
+    monitor: Option<u32>,
+    /// Redraws the session timer once a second.
+    _tick: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ViewerWindow {
+    pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let surface = cx.new(|cx| RemoteSurface::new(model.clone(), window, cx));
+        let qualities = [
+            (Quality::Auto, Text::QualityAuto),
+            (Quality::High, Text::QualityHigh),
+            (Quality::Low, Text::QualityLow),
+        ]
+        .map(|(quality, label)| QualityItem {
+            label: t(cx, label).into(),
+            quality,
+        })
+        .to_vec();
+        let start = model.read(cx).config().quality.clone();
+        let selected = qualities
+            .iter()
+            .position(|q| q.quality == start)
+            .map(IndexPath::new);
+        let quality_select = cx.new(|cx| SelectState::new(qualities, selected, window, cx));
+        let monitor_select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &quality_select,
+                window,
+                |this, _, ev: &SelectEvent<Vec<QualityItem>>, _, cx| {
+                    if let SelectEvent::Confirm(Some(q)) = ev {
+                        this.model
+                            .read(cx)
+                            .send(RuntimeCommand::SetQuality(q.clone()));
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &monitor_select,
+                window,
+                |this, _, ev: &SelectEvent<Vec<MonitorItem>>, _, cx| {
+                    if let SelectEvent::Confirm(Some(id)) = ev
+                        && this.monitor != Some(*id)
+                    {
+                        let id = *id;
+                        this.monitor = Some(id);
+                        this.surface.update(cx, |s, _| s.set_monitor(Some(id)));
+                        let cmd = RuntimeCommand::Input(Msg::SelectMonitor { id });
+                        this.model.read(cx).send(cmd);
+                    }
+                },
+            ),
+            cx.observe_in(&model, window, |this, _, window, cx| {
+                this.sync_monitors(window, cx);
+                cx.notify();
+            }),
+            cx.observe(&surface, |_, _, cx| cx.notify()),
+        ];
+        // Replaces the handler `WindowManager` registered: held keys are
+        // released before the session ends, while input still reaches the target.
+        let close_surface = surface.downgrade();
+        let close_model = model.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = close_surface.update(cx, |s, cx| s.release(cx));
+            let _ = close_model.update(cx, |m, cx| m.end_session(cx));
+            true
+        });
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
+        // Keys go to the remote screen from the start.
+        let focus = surface.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        let mut this = ViewerWindow {
+            model,
+            surface,
+            monitor_select,
+            quality_select,
+            monitors: Vec::new(),
+            monitor: None,
+            _tick: tick,
+            _subscriptions: subscriptions,
+        };
+        this.sync_monitors(window, cx);
+        this
+    }
+
+    /// Follows the target's monitor list: a monitor that is gone falls back
+    /// to the primary one, as the target's streamer does.
+    fn sync_monitors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let monitors = self.model.read(cx).monitors().to_vec();
+        if monitors == self.monitors {
+            return;
+        }
+        if !monitors.iter().any(|m| Some(m.id) == self.monitor) {
+            self.monitor = monitors
+                .iter()
+                .find(|m| m.primary)
+                .or(monitors.first())
+                .map(|m| m.id);
+        }
+        let items = monitors
+            .iter()
+            .enumerate()
+            .map(|(i, m)| MonitorItem {
+                label: format!(
+                    "{} · {} × {}",
+                    fill(t(cx, Text::DisplayN), &[("n", &(i + 1).to_string())]),
+                    m.width,
+                    m.height
+                )
+                .into(),
+                id: m.id,
+            })
+            .collect();
+        let selected = self.monitor;
+        self.monitor_select.update(cx, |state, cx| {
+            state.set_items(items, window, cx);
+            if let Some(id) = selected {
+                state.set_selected_value(&id, window, cx);
+            }
+        });
+        self.surface.update(cx, |s, _| s.set_monitor(selected));
+        self.monitors = monitors;
+    }
+
+    fn end_session(&mut self, cx: &mut Context<Self>) {
+        // Releases first: after `EndSession` the runtime drops input.
+        self.surface.update(cx, |s, cx| s.release(cx));
+        self.model.update(cx, |m, cx| m.end_session(cx));
+    }
+
+    fn render_title_bar(&self, name: &str, cx: &App) -> impl IntoElement {
+        let model = self.model.clone();
+        TitleBar::new()
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(cx.theme().muted_foreground)
+                    .truncate()
+                    .child(format!("{name} — {}", t(cx, Text::RemoteControl))),
+            )
+            .child(
+                div().pr_3().child(
+                    Button::new("settings")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Settings)
+                        .tooltip(t(cx, Text::Settings))
+                        .accessibility_label(t(cx, Text::Settings))
+                        .on_click(move |_, _, cx| {
+                            WindowManager::execute(vec![WindowIntent::OpenSettings], &model, cx)
+                        }),
+                ),
+            )
+    }
+
+    fn render_toolbar(&self, name: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let theme = cx.theme();
+        let view_only = model.view_only().is_some();
+        let unsupported = model.view_only() == Some(&ViewOnlyReason::Unsupported);
+        let clipboard = model.clipboard_active();
+        let elapsed = model.session().map(|s| s.started().elapsed());
+        let swap = self.surface.read(cx).swap();
+        let divider = || div().flex_none().w(px(1.)).h_5().bg(theme.border);
+        let surface = self.surface.clone();
+        h_flex()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::Monitor)
+                            .size_4()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .truncate()
+                            .child(name.to_owned()),
+                    )
+                    .when_some(elapsed, |this, elapsed| {
+                        this.child(
+                            h_flex()
+                                .flex_none()
+                                .gap_1()
+                                .text_color(theme.muted_foreground)
+                                .child(Icon::new(IconName::Timer).size_4())
+                                .child(
+                                    div().text_xs().font_family(MONO_FONT).child(clock(elapsed)),
+                                ),
+                        )
+                    })
+                    .when(view_only, |this| {
+                        this.child(
+                            div().id("view-only").test_support().flex_none().child(
+                                chip(theme.muted, theme.muted_foreground)
+                                    .child(Icon::new(IconName::Eye).xsmall())
+                                    .child(t(cx, Text::ViewOnly)),
+                            ),
+                        )
+                    }),
+            )
+            .child(div().flex_1())
+            .when(self.monitors.len() > 1, |this| {
+                this.child(
+                    Select::new(&self.monitor_select)
+                        .id("monitor")
+                        .w(px(212.))
+                        .accessibility_label(t(cx, Text::Display)),
+                )
+            })
+            .child(
+                Select::new(&self.quality_select)
+                    .id("quality")
+                    .w(px(140.))
+                    .title_prefix(format!("{}: ", t(cx, Text::Quality)))
+                    .accessibility_label(t(cx, Text::Quality)),
+            )
+            .when(!unsupported || clipboard, |this| this.child(divider()))
+            .when(!unsupported, |this| {
+                this.child(
+                    Switch::new("swap")
+                        .checked(swap)
+                        .label(t(cx, Text::MapCmdToCtrl))
+                        .text_xs()
+                        .on_change(move |on, _, cx| {
+                            surface.update(cx, |s, cx| s.set_swap(*on, cx));
+                        }),
+                )
+            })
+            .when(clipboard, |this| {
+                this.child(
+                    h_flex()
+                        .id("clipboard-synced")
+                        .test_support()
+                        .flex_none()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            Icon::new(IconName::ClipboardCheck)
+                                .size_4()
+                                .text_color(theme.success),
+                        )
+                        .child(t(cx, Text::ClipboardSynced)),
+                )
+            })
+            .child(divider())
+            .child(
+                Button::new("end-session")
+                    .danger()
+                    .label(t(cx, Text::EndSession))
+                    .on_click(cx.listener(|this, _, _, cx| this.end_session(cx))),
+            )
+    }
+
+    /// An Alert in the band under the toolbar (Figma "Notice").
+    fn notice(id: &'static str, alert: Alert) -> impl IntoElement {
+        div()
+            .id(id)
+            .test_support()
+            .flex_none()
+            .px_3()
+            .py_2()
+            .child(alert)
+    }
+}
+
+impl Render for ViewerWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        // The window outlives its session until `SessionEnded` closes it.
+        let (name, os) = model
+            .session()
+            .map(|s| (s.peer().name.clone(), s.peer().os.clone()))
+            .unwrap_or_default();
+        let unsupported = model.view_only() == Some(&ViewOnlyReason::Unsupported);
+        let fallback_notice = model.view_only().is_none() && self.surface.read(cx).fallback_keys();
+        let unsupported_alert = unsupported.then(|| {
+            let (title, hint) = if os == "linux" {
+                (
+                    fill(t(cx, Text::ViewOnlyWaylandTitle), &[("name", &name)]),
+                    t(cx, Text::ViewOnlyWaylandHint).to_owned(),
+                )
+            } else {
+                (
+                    t(cx, Text::ViewOnly).to_owned(),
+                    fill(t(cx, Text::ViewOnlyNoInput), &[("name", &name)]),
+                )
+            };
+            Alert::info("view-only-alert", hint).title(title)
+        });
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.render_title_bar(&name, cx))
+            .child(self.render_toolbar(&name, cx))
+            .children(unsupported_alert.map(|alert| Self::notice("view-only-unsupported", alert)))
+            .when(fallback_notice, |this| {
+                this.child(Self::notice(
+                    "us-layout",
+                    Alert::info("us-layout-alert", t(cx, Text::UsKeyboardLayout)),
+                ))
+            })
+            .child(div().flex_1().min_h_0().child(self.surface.clone()))
+    }
+}
+
+/// `HH:MM:SS`.
+fn clock(elapsed: Duration) -> String {
+    let s = elapsed.as_secs();
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}

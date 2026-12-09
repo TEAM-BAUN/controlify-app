@@ -113,10 +113,17 @@ fn position(t: Text) -> usize {
         Text::AllowFilesHint => 106,
         Text::NoAnswerHint => 107,
         Text::ConnectionLostHint => 108,
+        Text::Display => 109,
+        Text::Quality => 110,
+        Text::DisplayN => 111,
+        Text::UsKeyboardLayout => 112,
+        Text::ViewOnlyWaylandTitle => 113,
+        Text::ViewOnlyWaylandHint => 114,
+        Text::ViewOnlyNoInput => 115,
     }
 }
 
-const VARIANTS: usize = 109;
+const VARIANTS: usize = 116;
 
 #[test]
 fn every_text_nonempty_in_both_langs() {

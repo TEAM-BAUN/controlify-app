@@ -151,6 +151,16 @@ pub enum Text {
     AllowFilesHint,
     NoAnswerHint,
     ConnectionLostHint,
+    Display,
+    Quality,
+    /// `{n}`
+    DisplayN,
+    UsKeyboardLayout,
+    /// `{name}`
+    ViewOnlyWaylandTitle,
+    ViewOnlyWaylandHint,
+    /// `{name}`
+    ViewOnlyNoInput,
 }
 
 impl Text {
@@ -264,6 +274,13 @@ impl Text {
         Text::AllowFilesHint,
         Text::NoAnswerHint,
         Text::ConnectionLostHint,
+        Text::Display,
+        Text::Quality,
+        Text::DisplayN,
+        Text::UsKeyboardLayout,
+        Text::ViewOnlyWaylandTitle,
+        Text::ViewOnlyWaylandHint,
+        Text::ViewOnlyNoInput,
     ];
 }
 
@@ -421,6 +438,19 @@ fn en(t: Text) -> &'static str {
         }
         Text::ConnectionLostHint => {
             "Nothing was shared. The connection dropped before the request was answered."
+        }
+        Text::Display => "Display",
+        Text::Quality => "Quality",
+        Text::DisplayN => "Display {n}",
+        Text::UsKeyboardLayout => {
+            "Keys are sent as typed on a US keyboard, so some letters on other layouts may not arrive."
+        }
+        Text::ViewOnlyWaylandTitle => "View only: {name} uses Wayland",
+        Text::ViewOnlyWaylandHint => {
+            "Wayland does not let other apps send mouse or keyboard input. You can watch the screen and sync the clipboard."
+        }
+        Text::ViewOnlyNoInput => {
+            "{name} cannot accept mouse or keyboard input. You can watch the screen and sync the clipboard."
         }
     }
 }
@@ -584,6 +614,19 @@ fn tr(t: Text) -> &'static str {
             "Hiçbir şey paylaşılmadı. İstek bir dakika yanıtsız kaldığı için sona erdi."
         }
         Text::ConnectionLostHint => "Hiçbir şey paylaşılmadı. Bağlantı, istek yanıtlanmadan koptu.",
+        Text::Display => "Ekran",
+        Text::Quality => "Kalite",
+        Text::DisplayN => "Ekran {n}",
+        Text::UsKeyboardLayout => {
+            "Tuşlar ABD klavyesinde yazılmış gibi gönderilir, bu yüzden diğer düzenlerdeki bazı harfler ulaşmayabilir."
+        }
+        Text::ViewOnlyWaylandTitle => "Yalnız izleme: {name} Wayland kullanıyor",
+        Text::ViewOnlyWaylandHint => {
+            "Wayland, diğer uygulamaların fare veya klavye girdisi göndermesine izin vermez. Ekranı izleyebilir ve panoyu eşitleyebilirsiniz."
+        }
+        Text::ViewOnlyNoInput => {
+            "{name} fare veya klavye girdisi kabul edemiyor. Ekranı izleyebilir ve panoyu eşitleyebilirsiniz."
+        }
     }
 }
 

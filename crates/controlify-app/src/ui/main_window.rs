@@ -692,7 +692,7 @@ fn device_row(peer: &PeerView, selected: bool, cx: &App) -> ListItem {
 }
 
 /// A status or value chip (Figma "Tag"): 20 px tall, fully rounded.
-fn chip(bg: Hsla, fg: Hsla) -> Tag {
+pub(crate) fn chip(bg: Hsla, fg: Hsla) -> Tag {
     Tag::custom(bg, fg, bg)
         .rounded_full()
         .h_5()

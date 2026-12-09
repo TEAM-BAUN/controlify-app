@@ -13,6 +13,7 @@ use controlify_app::runtime::{Failure, PeerView, Requester, RuntimeCommand, Runt
 use controlify_app::text::{I18n, Lang};
 use controlify_app::ui::WindowManager;
 use controlify_app::ui::model::{AppModel, Overlay, RuntimePort, SessionView, WindowIntent};
+use controlify_app::ui::theme;
 use controlify_net::msg::Mode;
 use controlify_platform::jpeg::Bgra;
 use fake_port::FakePort;
@@ -23,6 +24,7 @@ fn setup(
     permissions_granted: fn() -> bool,
 ) -> (FakePort, Entity<AppModel>) {
     cx.update(gpui_kit::init);
+    cx.update(theme::apply);
     cx.update(|cx| cx.set_global(I18n(Lang::En)));
     let port = FakePort::default();
     let shared: Rc<dyn RuntimePort> = Rc::new(port.clone());

@@ -9,24 +9,31 @@
 //! (waiting), `12:317` (declined), `12:333` (busy), `12:352` (unreachable),
 //! and the declined layout's other results `no-answer`, `lost`,
 //! `incompatible`. Add `files` for the file-transfer wording.
+//!
+//! The viewer over a synthetic 2560×1600 frame: `13:364` (two monitors,
+//! clipboard synced), `13:420` (view only, the target cannot inject, a Linux
+//! peer) and `19:877` (view only, stopped by the other side).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use controlify_app::config::Config;
 use controlify_app::runtime::{Failure, PeerView, Requester, RuntimeCommand, RuntimeEvent};
 use controlify_app::text::{I18n, Lang};
+use controlify_app::ui::WindowManager;
 use controlify_app::ui::assets::{AppAssets, load_fonts};
 use controlify_app::ui::bridge::Offline;
 use controlify_app::ui::main_window::MainWindow;
 use controlify_app::ui::model::{AppModel, RuntimePort};
 use controlify_app::ui::theme;
-use controlify_net::msg::Mode;
+use controlify_net::msg::{Mode, MonitorInfo, ViewOnlyReason};
 use controlify_platform::jpeg::Bgra;
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Bounds, WindowBounds, WindowOptions, px, size};
 
-struct Demo;
+/// Logs commands; hands out one synthetic frame for the viewer states.
+struct Demo(RefCell<Option<Bgra>>);
 
 impl RuntimePort for Demo {
     fn send(&self, cmd: RuntimeCommand) {
@@ -34,8 +41,71 @@ impl RuntimePort for Demo {
     }
 
     fn take_frame(&self) -> Option<Bgra> {
-        None
+        self.0.borrow_mut().take()
     }
+}
+
+/// A dark diagonal gradient, so the letterbox edges are visible.
+fn synthetic_frame(width: u32, height: u32) -> Bgra {
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let v = (40 + (x + y) * 60 / (width + height)) as u8;
+            pixels.extend_from_slice(&[v + 10, v, v, 255]);
+        }
+    }
+    Bgra {
+        width,
+        height,
+        pixels,
+    }
+}
+
+fn monitor(id: u32, width: u32, height: u32, primary: bool) -> MonitorInfo {
+    MonitorInfo {
+        id,
+        name: format!("Display {id}"),
+        width,
+        height,
+        primary,
+    }
+}
+
+/// Opens the viewer through the real `WindowManager` path.
+fn open_viewer(model: &gpui_kit::Entity<AppModel>, state: &str, cx: &mut App) {
+    let linux = state == "13:420";
+    let mut intents = Vec::new();
+    model.update(cx, |m, cx| {
+        m.apply(
+            RuntimeEvent::SessionStarted {
+                mode: Mode::RemoteControl,
+                initiator: true,
+                peer: Requester {
+                    id: "K7F29QX4".into(),
+                    name: "Mac Studio".into(),
+                    os: if linux { "linux" } else { "macos" }.into(),
+                    ip: "192.168.1.30".parse().ok(),
+                },
+            },
+            &mut intents,
+            cx,
+        );
+        let monitors = if state == "13:364" {
+            vec![monitor(1, 2560, 1600, true), monitor(2, 1920, 1080, false)]
+        } else {
+            vec![monitor(1, 2560, 1600, true)]
+        };
+        m.apply(RuntimeEvent::Monitors(monitors), &mut intents, cx);
+        m.apply(RuntimeEvent::ClipboardActive(true), &mut intents, cx);
+        let reason = match state {
+            "13:420" => Some(ViewOnlyReason::Unsupported),
+            "19:877" => Some(ViewOnlyReason::User),
+            _ => None,
+        };
+        m.apply(RuntimeEvent::ViewOnly(reason), &mut intents, cx);
+        m.apply(RuntimeEvent::FrameReady, &mut intents, cx);
+    });
+    WindowManager::execute(intents, model, cx);
 }
 
 fn peer(id: &str, name: &str, os: &str, busy: bool, compatible: bool) -> PeerView {
@@ -71,10 +141,12 @@ fn main() {
                 device_name: "Ahmet's MacBook Air".into(),
                 ..Config::defaults()
             };
+            let viewer = ["13:364", "13:420", "19:877"].contains(&state.as_str());
             let port: Rc<dyn RuntimePort> = if offline {
                 Rc::new(Offline)
             } else {
-                Rc::new(Demo)
+                let frame = viewer.then(|| synthetic_frame(2560, 1600));
+                Rc::new(Demo(RefCell::new(frame)))
             };
             let model =
                 cx.new(|cx| AppModel::new(port, config, cx).with_device_id("R3MZ8KPT".into()));
@@ -112,6 +184,10 @@ fn main() {
                 ))),
                 ..TitleBar::window_options()
             };
+            if viewer {
+                open_viewer(&model, &state, cx);
+                return;
+            }
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| MainWindow::new(model, window, cx))
             })

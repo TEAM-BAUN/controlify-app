@@ -2,8 +2,10 @@ pub mod assets;
 pub mod bridge;
 pub mod main_window;
 pub mod model;
+pub mod remote_surface;
 pub mod request_dialogs;
 pub mod theme;
+pub mod viewer;
 pub mod widgets {
     pub mod icon_tile;
     pub mod sas_code;
@@ -13,7 +15,7 @@ pub mod widgets {
 use std::mem;
 
 use controlify_net::msg::Mode;
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{ActiveTheme, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Entity, Global, Pixels, SharedString, Size, TitlebarOptions,
@@ -22,6 +24,7 @@ use gpui_kit::{
 
 use crate::text::{Text, t};
 use model::{AppModel, WindowIntent};
+use viewer::ViewerWindow;
 
 /// Holds the handles of every secondary window and executes
 /// [`WindowIntent`]s. Lives as a GPUI global.
@@ -45,15 +48,21 @@ impl WindowManager {
     pub fn execute(intents: Vec<WindowIntent>, model: &Entity<AppModel>, cx: &mut App) {
         for intent in intents {
             match intent {
-                WindowIntent::OpenViewer => open(
-                    Slot::Session,
-                    Text::RemoteControl,
-                    size(px(1280.), px(800.)),
-                    WindowKind::Normal,
-                    model,
-                    cx,
-                ),
-                WindowIntent::OpenFiles => open(
+                WindowIntent::OpenViewer => {
+                    let options = WindowOptions {
+                        window_min_size: Some(size(px(640.), px(400.))),
+                        ..TitleBar::window_options()
+                    };
+                    open(
+                        Slot::Session,
+                        options,
+                        size(px(1280.), px(800.)),
+                        model,
+                        cx,
+                        |model, window, cx| cx.new(|cx| ViewerWindow::new(model, window, cx)),
+                    )
+                }
+                WindowIntent::OpenFiles => placeholder(
                     Slot::Session,
                     Text::FileTransfer,
                     size(px(1000.), px(700.)),
@@ -68,7 +77,7 @@ impl WindowManager {
                     };
                     // Stays above other apps; Gate B: PopUp on every OS.
                     let kind = WindowKind::PopUp;
-                    open(
+                    placeholder(
                         Slot::Session,
                         label,
                         size(px(340.), px(height)),
@@ -84,7 +93,7 @@ impl WindowManager {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
                 }
-                WindowIntent::OpenPermissions => open(
+                WindowIntent::OpenPermissions => placeholder(
                     Slot::Permissions,
                     Text::Permissions,
                     size(px(560.), px(480.)),
@@ -92,7 +101,7 @@ impl WindowManager {
                     model,
                     cx,
                 ),
-                WindowIntent::OpenSettings => open(
+                WindowIntent::OpenSettings => placeholder(
                     Slot::Settings,
                     Text::General,
                     size(px(560.), px(480.)),
@@ -113,14 +122,40 @@ impl WindowManager {
     }
 }
 
-/// shortcut: every window is a placeholder until Tasks 15–18 replace them.
-fn open(
+/// shortcut: windows other than the viewer are placeholders until Tasks
+/// 16–18 replace them.
+fn placeholder(
     slot: Slot,
     label: Text,
     window_size: Size<Pixels>,
     kind: WindowKind,
     model: &Entity<AppModel>,
     cx: &mut App,
+) {
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Controlify".into()),
+            ..Default::default()
+        }),
+        kind,
+        ..Default::default()
+    };
+    let label: SharedString = t(cx, label).into();
+    open(slot, options, window_size, model, cx, move |_, _, cx| {
+        cx.new(|_| Placeholder::new(label))
+    });
+}
+
+/// Opens `build`'s view centered at `window_size`. A session window closes
+/// itself if its session ended while it was opening; its OS close button
+/// ends the session.
+fn open<V: Render>(
+    slot: Slot,
+    options: WindowOptions,
+    window_size: Size<Pixels>,
+    model: &Entity<AppModel>,
+    cx: &mut App,
+    build: impl FnOnce(Entity<AppModel>, &mut Window, &mut App) -> Entity<V> + 'static,
 ) {
     // A permissions or settings window that is still open comes to the front.
     if let Some(Some(handle)) = cx.default_global::<WindowManager>().single(slot).copied()
@@ -136,33 +171,26 @@ fn open(
             window_size,
             cx,
         ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Controlify".into()),
-            ..Default::default()
-        }),
-        kind,
-        ..Default::default()
+        ..options
     };
-    let label: SharedString = t(cx, label).into();
-    let model = model.downgrade();
+    let model = model.clone();
     gpui_kit::open_window(options, cx, move |window, cx| {
         let handle = window.window_handle();
         if let Some(single) = cx.default_global::<WindowManager>().single(slot) {
             *single = Some(handle);
-        } else if model
-            .upgrade()
-            .is_none_or(|m| m.read(cx).session().is_none())
-        {
+        } else if model.read(cx).session().is_none() {
             // The session ended while this window was opening.
             window.defer(cx, |window, _| window.remove_window());
         } else {
             cx.default_global::<WindowManager>().session.push(handle);
+            // A view may register its own handler, which replaces this one.
+            let model = model.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
                 let _ = model.update(cx, |m, cx| m.end_session(cx));
                 true
             });
         }
-        cx.new(|_| Placeholder::new(label))
+        build(model, window, cx)
     })
     .detach_and_log_err(cx);
 }
