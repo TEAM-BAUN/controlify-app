@@ -12,6 +12,8 @@ fn sample() -> Config {
         quality: Quality::High,
         permissions_guide_seen: true,
         last_update_check: Some(1_765_000_000),
+        latest_version: Some("2.1.0".into()),
+        notified_version: Some("2.1.0".into()),
     }
 }
 
@@ -23,6 +25,8 @@ fn other() -> Config {
         quality: Quality::Auto,
         permissions_guide_seen: false,
         last_update_check: None,
+        latest_version: None,
+        notified_version: None,
     }
 }
 

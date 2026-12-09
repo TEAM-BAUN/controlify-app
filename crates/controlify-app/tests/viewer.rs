@@ -478,3 +478,53 @@ fn move_off_the_image_without_a_button_sends_nothing(cx: &mut TestAppContext) {
     .unwrap();
     assert_eq!(o.port.sent(), vec![]);
 }
+
+#[gpui_kit::test]
+fn default_quality_change_updates_the_viewer_select(cx: &mut TestAppContext) {
+    let o = open(cx);
+    let header = cx
+        .update_window(o.window.into(), |root, _, cx| {
+            let view = root.downcast::<Root>().unwrap().read(cx).view().clone();
+            view.downcast::<ViewerWindow>()
+                .unwrap()
+                .read(cx)
+                .header()
+                .clone()
+        })
+        .unwrap();
+    o.port.commands.borrow_mut().clear();
+    // Settings' default quality, while the session runs.
+    o.model
+        .update(cx, |m, cx| m.set_default_quality(Quality::Low, cx));
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(header.read(cx).quality(cx), Some(Quality::Low)));
+    assert_eq!(
+        o.port.sent(),
+        vec![RuntimeCommand::SetQuality(Quality::Low)]
+    );
+}
+
+#[gpui_kit::test]
+fn session_quality_pick_survives_model_changes(cx: &mut TestAppContext) {
+    let o = open(cx);
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.within("quality").click("input", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // An unrelated model change does not reset the viewer's own pick.
+    apply(&o.model, RuntimeEvent::ClipboardActive(true), cx);
+    let header = cx
+        .update_window(o.window.into(), |root, _, cx| {
+            let view = root.downcast::<Root>().unwrap().read(cx).view().clone();
+            view.downcast::<ViewerWindow>()
+                .unwrap()
+                .read(cx)
+                .header()
+                .clone()
+        })
+        .unwrap();
+    cx.read(|cx| assert_eq!(header.read(cx).quality(cx), Some(Quality::High)));
+}

@@ -145,6 +145,9 @@ pub struct ViewerHeader {
     swap: bool,
     /// The language the quality items are labeled in.
     lang: Lang,
+    /// The model's default quality last copied into the select; a pick
+    /// made here is not overwritten until Settings changes the default.
+    default_quality: Quality,
     renders: usize,
     /// Redraws the session timer once a second.
     _tick: Task<()>,
@@ -230,6 +233,14 @@ impl ViewerHeader {
             ),
             cx.observe_in(&model, window, |this, _, window, cx| {
                 this.sync_monitors(window, cx);
+                // `set_selected_value` emits no `Confirm`: nothing is sent twice.
+                let quality = this.model.read(cx).config().quality.clone();
+                if quality != this.default_quality {
+                    this.quality_select.update(cx, |state, cx| {
+                        state.set_selected_value(&quality, window, cx)
+                    });
+                    this.default_quality = quality;
+                }
                 let lang = cx.global::<I18n>().0;
                 if lang != this.lang {
                     this.lang = lang;
@@ -258,6 +269,7 @@ impl ViewerHeader {
             monitor: None,
             swap,
             lang: cx.global::<I18n>().0,
+            default_quality: start,
             renders: 0,
             _tick: tick,
             _subscriptions: subscriptions,
@@ -303,6 +315,11 @@ impl ViewerHeader {
         });
         self.surface.update(cx, |s, _| s.set_monitor(selected));
         self.monitors = monitors;
+    }
+
+    /// The quality the select shows.
+    pub fn quality(&self, cx: &App) -> Option<Quality> {
+        self.quality_select.read(cx).selected_value().cloned()
     }
 
     /// How many times this view rendered (tests).

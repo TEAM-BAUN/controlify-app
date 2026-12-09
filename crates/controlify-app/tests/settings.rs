@@ -36,10 +36,22 @@ fn config() -> Config {
         quality: controlify_net::msg::Quality::Auto,
         permissions_guide_seen: false,
         last_update_check: None,
+        latest_version: None,
+        notified_version: None,
     }
 }
 
 fn model(
+    port: &FakePort,
+    path: &Path,
+    edit: impl FnOnce(AppModel) -> AppModel,
+    cx: &mut TestAppContext,
+) -> Entity<AppModel> {
+    model_with(config(), port, path, edit, cx)
+}
+
+fn model_with(
+    config: Config,
     port: &FakePort,
     path: &Path,
     edit: impl FnOnce(AppModel) -> AppModel,
@@ -50,15 +62,23 @@ fn model(
     cx.update(|cx| cx.set_global(I18n(Lang::En)));
     let port = Rc::new(port.clone());
     let path = path.to_path_buf();
-    cx.new(|cx| edit(AppModel::new(port, config(), cx).with_config_path(path)))
+    cx.new(|cx| edit(AppModel::new(port, config, cx).with_config_path(path)))
 }
 
 /// The main window and the settings window over one model.
 fn open(edit: impl FnOnce(AppModel) -> AppModel, cx: &mut TestAppContext) -> Opened {
+    open_with(config(), edit, cx)
+}
+
+fn open_with(
+    config: Config,
+    edit: impl FnOnce(AppModel) -> AppModel,
+    cx: &mut TestAppContext,
+) -> Opened {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
     let port = FakePort::default();
-    let model = model(&port, &path, edit, cx);
+    let model = model_with(config, &port, &path, edit, cx);
     let main_model = model.clone();
     let main = cx.open_window(
         size(px(760.), px(720.)),
@@ -251,4 +271,87 @@ fn failed_or_current_check_shows_no_notice(cx: &mut TestAppContext) {
         assert!(window.try_find("view-release").is_none());
     })
     .unwrap();
+}
+
+/// A newer version found by an earlier run, checked less than 24 h ago.
+fn found_earlier(version: &str) -> Config {
+    Config {
+        last_update_check: Some(controlify_app::update::now_unix()),
+        latest_version: Some(version.into()),
+        ..config()
+    }
+}
+
+#[gpui_kit::test]
+fn saved_newer_version_shows_after_restart_without_fetch(cx: &mut TestAppContext) {
+    let o = open_with(
+        found_earlier("99.0.0"),
+        |m| m.with_update_fetch(|| panic!("no check is due")),
+        cx,
+    );
+    o.model.update(cx, |m, cx| m.startup_update_check(cx));
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(o.model.read(cx).update_available(), Some("99.0.0")));
+    cx.update_window(o.settings.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("version-available").visible());
+    })
+    .unwrap();
+    // The notice shows once per version, also across launches.
+    cx.update_window(o.main.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("view-release").visible());
+    })
+    .unwrap();
+    let saved = saved(&o.path);
+    assert_eq!(saved.notified_version.as_deref(), Some("99.0.0"));
+
+    let again = open_with(
+        saved,
+        |m| m.with_update_fetch(|| panic!("no check is due")),
+        cx,
+    );
+    cx.update_window(again.main.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("view-release").is_none());
+    })
+    .unwrap();
+    cx.update_window(again.settings.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("version-available").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn saved_version_not_newer_is_ignored(cx: &mut TestAppContext) {
+    let o = open_with(found_earlier(env!("CARGO_PKG_VERSION")), |m| m, cx);
+    cx.read(|cx| assert_eq!(o.model.read(cx).update_available(), None));
+    cx.update_window(o.settings.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("version-available").is_none());
+    })
+    .unwrap();
+    cx.update_window(o.main.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("view-release").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn check_finding_nothing_newer_clears_the_saved_version(cx: &mut TestAppContext) {
+    let current = concat!("v", env!("CARGO_PKG_VERSION"));
+    let o = open_with(
+        Config {
+            last_update_check: None,
+            ..found_earlier("99.0.0")
+        },
+        move |m| m.with_update_fetch(move || Ok(current.into())),
+        cx,
+    );
+    o.model.update(cx, |m, cx| m.check_for_updates(cx));
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(o.model.read(cx).update_available(), None));
+    assert_eq!(saved(&o.path).latest_version, None);
 }

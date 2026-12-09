@@ -23,6 +23,11 @@ pub struct Config {
     pub permissions_guide_seen: bool,
     /// Unix seconds of the last update check.
     pub last_update_check: Option<u64>,
+    /// The newest release version the last successful check found, if newer
+    /// than the build that ran it; kept so a restart within 24 h still shows it.
+    pub latest_version: Option<String>,
+    /// The version the main-window notice was shown for: once per version.
+    pub notified_version: Option<String>,
 }
 
 impl Config {
@@ -79,6 +84,8 @@ impl Config {
             quality: Quality::Auto,
             permissions_guide_seen: false,
             last_update_check: None,
+            latest_version: None,
+            notified_version: None,
         }
     }
 }

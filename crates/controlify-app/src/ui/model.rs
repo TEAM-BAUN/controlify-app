@@ -229,8 +229,6 @@ pub struct AppModel {
     update_checking: bool,
     /// The last check failed; cleared by the next one that succeeds.
     update_failed: bool,
-    /// A newer release's version, from the last successful check.
-    update_available: Option<String>,
     /// What this machine can do as the controlled side.
     capabilities: Capabilities,
     /// 8 Crockford characters (shown as `XXXX-XXXX`); `None` when the
@@ -273,7 +271,6 @@ impl AppModel {
             fetch_latest: Arc::new(|| fetch_latest(REPO)),
             update_checking: false,
             update_failed: false,
-            update_available: None,
             capabilities: capabilities(),
             device_id: None,
             receiving: false,
@@ -758,7 +755,8 @@ impl AppModel {
         match result {
             Ok(tag) => {
                 self.update_failed = false;
-                self.update_available = newer_than(update::CURRENT, &tag).map(|v| v.to_string());
+                self.config.latest_version =
+                    newer_than(update::CURRENT, &tag).map(|v| v.to_string());
                 self.config.last_update_check = Some(now_unix());
                 self.save_config();
             }
@@ -778,9 +776,26 @@ impl AppModel {
         self.update_failed
     }
 
-    /// A newer release's version (`2.1.0`), if the last check found one.
+    /// A newer release's version (`2.1.0`) from the last successful check,
+    /// also one saved by an earlier run. A saved version this build is not
+    /// older than (the app was updated since) is ignored.
     pub fn update_available(&self) -> Option<&str> {
-        self.update_available.as_deref()
+        self.config
+            .latest_version
+            .as_deref()
+            .filter(|v| newer_than(update::CURRENT, v).is_some())
+    }
+
+    /// The available version if its notice was never shown; marks it shown
+    /// (saved, so the next launch does not repeat it). Does not notify.
+    pub fn take_update_notice(&mut self) -> Option<String> {
+        let version = self.update_available()?.to_owned();
+        if self.config.notified_version.as_deref() == Some(version.as_str()) {
+            return None;
+        }
+        self.config.notified_version = Some(version.clone());
+        self.save_config();
+        Some(version)
     }
 
     pub fn receiving(&self) -> bool {

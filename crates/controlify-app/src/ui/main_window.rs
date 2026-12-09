@@ -54,8 +54,6 @@ pub struct MainWindow {
     /// The overlay the open request dialog shows, and that dialog.
     shown: Overlay,
     dialog: Option<DialogId>,
-    /// The newer version already announced, so a notice shows once.
-    notified_update: Option<String>,
     /// The language the address placeholder was set in.
     lang: Lang,
     /// Redraws the receiving countdown once a second.
@@ -123,7 +121,6 @@ impl MainWindow {
             devices,
             shown: Overlay::None,
             dialog: None,
-            notified_update: None,
             lang: cx.global::<I18n>().0,
             _tick: tick,
             _subscriptions: subscriptions,
@@ -157,17 +154,13 @@ impl MainWindow {
         };
     }
 
-    /// Announces a newer release found by the update check, once per version.
+    /// Announces a newer release found by the update check (this run or an
+    /// earlier one), once per version.
     fn sync_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(version) = self.model.read(cx).update_available() else {
+        let Some(version) = self.model.update(cx, |m, _| m.take_update_notice()) else {
             return;
         };
-        if self.notified_update.as_deref() == Some(version) {
-            return;
-        }
-        let version = version.to_owned();
         let title = fill(t(cx, Text::VersionAvailable), &[("version", &version)]);
-        self.notified_update = Some(version);
         window.push_notification(
             Notification::info(title)
                 .id::<UpdateNotice>()
