@@ -13,7 +13,7 @@ use controlify_app::text::{I18n, Lang};
 use controlify_app::ui::model::AppModel;
 use controlify_app::ui::theme;
 use controlify_app::ui::viewer::ViewerWindow;
-use controlify_net::msg::{Mode, MonitorInfo, MouseButton, Msg, ViewOnlyReason};
+use controlify_net::msg::{Mode, MonitorInfo, MouseButton, Msg, Quality, ViewOnlyReason};
 use controlify_platform::jpeg::Bgra;
 use fake_port::FakePort;
 use gpui_kit::base::Root;
@@ -326,4 +326,155 @@ fn new_frame_drops_previous(cx: &mut TestAppContext) {
             .map(|f| (f.size(0).width.0, f.size(0).height.0))
     });
     assert_eq!(shown, Some((1280, 720)));
+}
+
+#[gpui_kit::test]
+fn frames_do_not_rerender_the_header(cx: &mut TestAppContext) {
+    let o = open(cx);
+    let header = cx.update_window(o.window.into(), |root, _, cx| {
+        let view = root.downcast::<Root>().unwrap().read(cx).view().clone();
+        view.downcast::<ViewerWindow>()
+            .unwrap()
+            .read(cx)
+            .header()
+            .clone()
+    });
+    let header = header.unwrap();
+    let before = cx.read(|cx| header.read(cx).render_count());
+    for _ in 0..3 {
+        o.port.frames.borrow_mut().push_back(frame(1920, 1080));
+        apply(&o.model, RuntimeEvent::FrameReady, cx);
+        // A plain draw, as the platform does; `render_frame` refreshes the
+        // whole window, which bypasses every cache.
+        let surface_renders = cx
+            .update_window(o.window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.find("remote-surface").visible()
+            })
+            .unwrap();
+        assert!(surface_renders);
+    }
+    assert_eq!(cx.read(|cx| header.read(cx).render_count()), before);
+
+    // A model change still reaches it.
+    apply(&o.model, RuntimeEvent::ClipboardActive(true), cx);
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("clipboard-synced").visible());
+    })
+    .unwrap();
+    assert!(cx.read(|cx| header.read(cx).render_count()) > before);
+}
+
+#[gpui_kit::test]
+fn quality_select_still_opens_and_sends(cx: &mut TestAppContext) {
+    let o = open(cx);
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.within("quality").click("input", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        o.port.sent().last(),
+        Some(&RuntimeCommand::SetQuality(Quality::High))
+    );
+}
+
+/// A window point at `(x, y)` from the surface's top-left corner.
+fn surface_point(window: &Window, x: f32, y: f32) -> gpui_kit::Point<gpui_kit::Pixels> {
+    window.find("remote-surface").bounds().origin + point(px(x), px(y))
+}
+
+#[gpui_kit::test]
+fn os_close_releases_held_input_before_ending(cx: &mut TestAppContext) {
+    let o = open(cx);
+    cx.update_window(o.window.into(), |_, window, cx| {
+        let centre = surface_point(window, 400., 400.);
+        window.pointer_move(centre, None, cx);
+        window.pointer_down(centre, gpui_kit::MouseButton::Left, cx);
+        window.key_down("a", false, cx);
+    })
+    .unwrap();
+    o.port.commands.borrow_mut().clear();
+    assert!(VisualTestContext::from_window(o.window.into(), cx).simulate_close());
+    assert_eq!(
+        o.port.sent(),
+        vec![
+            RuntimeCommand::Input(Msg::Key {
+                hid_usage: 0x04,
+                down: false
+            }),
+            RuntimeCommand::Input(Msg::MouseButton {
+                button: MouseButton::Left,
+                down: false
+            }),
+            RuntimeCommand::EndSession,
+        ]
+    );
+}
+
+/// The runtime drops input once the session is gone, so this up never
+/// reaches the target (its own teardown releases held keys); the viewer
+/// still clears its held state and sends the up.
+#[gpui_kit::test]
+fn session_end_releases_held_keys(cx: &mut TestAppContext) {
+    let o = open(cx);
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.key_down("a", false, cx)
+    })
+    .unwrap();
+    o.port.commands.borrow_mut().clear();
+    apply(&o.model, RuntimeEvent::SessionEnded { by_peer: true }, cx);
+    assert_eq!(
+        o.port.sent(),
+        vec![RuntimeCommand::Input(Msg::Key {
+            hid_usage: 0x04,
+            down: false
+        })]
+    );
+}
+
+fn moves(sent: &[RuntimeCommand]) -> Vec<(f32, f32)> {
+    sent.iter()
+        .filter_map(|c| match c {
+            RuntimeCommand::Input(Msg::MouseMove { x, y, .. }) => Some((*x, *y)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn drag_past_the_image_edge_clamps(cx: &mut TestAppContext) {
+    let o = open(cx);
+    let left = gpui_kit::MouseButton::Left;
+    cx.update_window(o.window.into(), |_, window, cx| {
+        let centre = surface_point(window, 400., 400.);
+        window.pointer_move(centre, None, cx);
+        window.pointer_down(centre, left, cx);
+    })
+    .unwrap();
+    o.port.commands.borrow_mut().clear();
+    cx.update_window(o.window.into(), |_, window, cx| {
+        // Onto the top bar, then above the surface (the header).
+        window.pointer_move(surface_point(window, 200., 80.), Some(left), cx);
+        window.pointer_move(surface_point(window, 600., -10.), Some(left), cx);
+    })
+    .unwrap();
+    let got = moves(&o.port.sent());
+    assert_eq!(got.len(), 2, "{:?}", o.port.sent());
+    assert!(close(got[0].0, 0.25) && close(got[0].1, 0.0), "{got:?}");
+    assert!(close(got[1].0, 0.75) && close(got[1].1, 0.0), "{got:?}");
+}
+
+#[gpui_kit::test]
+fn move_off_the_image_without_a_button_sends_nothing(cx: &mut TestAppContext) {
+    let o = open(cx);
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.pointer_move(surface_point(window, 200., 80.), None, cx);
+        window.pointer_move(surface_point(window, 600., -10.), None, cx);
+    })
+    .unwrap();
+    assert_eq!(o.port.sent(), vec![]);
 }

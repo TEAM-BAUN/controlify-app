@@ -69,6 +69,11 @@ impl InputTracker {
         changed.then_some(Msg::MouseButton { button: b, down })
     }
 
+    /// True while any mouse button is down (a drag).
+    pub fn buttons_held(&self) -> bool {
+        !self.buttons.is_empty()
+    }
+
     /// Key-ups first, then button-ups, for everything held.
     pub fn release_all(&mut self) -> Vec<Msg> {
         let keys = std::mem::take(&mut self.keys)

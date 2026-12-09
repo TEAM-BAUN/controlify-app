@@ -11,12 +11,13 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IndexPath, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex,
+    ActiveTheme, Icon, IndexPath, Sizable as _, StyledExt as _, TITLE_BAR_HEIGHT, TitleBar, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, Focusable as _, SharedString, Subscription, Task, TestSupportExt as _,
-    Window, div, px,
+    App, Context, Entity, Focusable as _, Pixels, SharedString, StyleRefinement, Subscription,
+    Task, TestSupportExt as _, Window, div, px,
 };
 
 use crate::runtime::RuntimeCommand;
@@ -66,20 +67,86 @@ impl SelectItem for QualityItem {
 pub struct ViewerWindow {
     model: Entity<AppModel>,
     surface: Entity<RemoteSurface>,
-    monitor_select: Entity<SelectState<Vec<MonitorItem>>>,
-    quality_select: Entity<SelectState<Vec<QualityItem>>>,
-    /// The monitor list the select shows.
-    monitors: Vec<MonitorInfo>,
-    /// The monitor shown; primary until the user picks another.
-    monitor: Option<u32>,
-    /// Redraws the session timer once a second.
-    _tick: Task<()>,
+    header: Entity<ViewerHeader>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ViewerWindow {
     pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let surface = cx.new(|cx| RemoteSurface::new(model.clone(), window, cx));
+        let header = cx.new(|cx| ViewerHeader::new(model.clone(), surface.clone(), window, cx));
+        // Replaces the handler `WindowManager` registered: held keys are
+        // released before the session ends, while input still reaches the target.
+        let close_surface = surface.downgrade();
+        let close_model = model.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = close_surface.update(cx, |s, cx| s.release(cx));
+            let _ = close_model.update(cx, |m, cx| m.end_session(cx));
+            true
+        });
+        // Keys go to the remote screen from the start.
+        let focus = surface.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        let subscriptions = vec![cx.observe(&model, |_, _, cx| cx.notify())];
+        ViewerWindow {
+            model,
+            surface,
+            header,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The title bar and toolbar (tests count its renders).
+    pub fn header(&self) -> &Entity<ViewerHeader> {
+        &self.header
+    }
+
+    /// An Alert in the band under the toolbar (Figma "Notice").
+    fn notice(id: &'static str, alert: Alert) -> impl IntoElement {
+        div()
+            .id(id)
+            .test_support()
+            .flex_none()
+            .px_3()
+            .py_2()
+            .child(alert)
+    }
+}
+
+/// The title bar and toolbar. Rendered cached with a fixed height, so a
+/// frame (which redraws the window) does not rebuild it; it renders again
+/// only when notified (model changes, the 1 s timer, its own controls).
+/// Its render must not read the surface or the frame slot: an entity read
+/// during render invalidates the cache whenever that entity notifies.
+pub struct ViewerHeader {
+    model: Entity<AppModel>,
+    surface: Entity<RemoteSurface>,
+    monitor_select: Entity<SelectState<Vec<MonitorItem>>>,
+    quality_select: Entity<SelectState<Vec<QualityItem>>>,
+    /// The monitor list the select shows.
+    monitors: Vec<MonitorInfo>,
+    /// The monitor shown; primary until the user picks another.
+    monitor: Option<u32>,
+    /// Mirrors the surface's Cmd/Ctrl swap, so render does not read it.
+    swap: bool,
+    renders: usize,
+    /// Redraws the session timer once a second.
+    _tick: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Title bar plus the 48 px toolbar.
+fn header_height() -> Pixels {
+    TITLE_BAR_HEIGHT + px(48.)
+}
+
+impl ViewerHeader {
+    fn new(
+        model: Entity<AppModel>,
+        surface: Entity<RemoteSurface>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let qualities = [
             (Quality::Auto, Text::QualityAuto),
             (Quality::High, Text::QualityHigh),
@@ -129,15 +196,6 @@ impl ViewerWindow {
                 cx.notify();
             }),
         ];
-        // Replaces the handler `WindowManager` registered: held keys are
-        // released before the session ends, while input still reaches the target.
-        let close_surface = surface.downgrade();
-        let close_model = model.downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            let _ = close_surface.update(cx, |s, cx| s.release(cx));
-            let _ = close_model.update(cx, |m, cx| m.end_session(cx));
-            true
-        });
         let tick = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -146,16 +204,16 @@ impl ViewerWindow {
                 }
             }
         });
-        // Keys go to the remote screen from the start.
-        let focus = surface.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-        let mut this = ViewerWindow {
+        let swap = surface.read(cx).swap();
+        let mut this = ViewerHeader {
             model,
             surface,
             monitor_select,
             quality_select,
             monitors: Vec::new(),
             monitor: None,
+            swap,
+            renders: 0,
             _tick: tick,
             _subscriptions: subscriptions,
         };
@@ -202,6 +260,11 @@ impl ViewerWindow {
         self.monitors = monitors;
     }
 
+    /// How many times this view rendered (tests).
+    pub fn render_count(&self) -> usize {
+        self.renders
+    }
+
     fn end_session(&mut self, cx: &mut Context<Self>) {
         // Releases first: after `EndSession` the runtime drops input.
         self.surface.update(cx, |s, cx| s.release(cx));
@@ -244,12 +307,13 @@ impl ViewerWindow {
         let unsupported = model.view_only() == Some(&ViewOnlyReason::Unsupported);
         let clipboard = model.clipboard_active();
         let elapsed = model.session().map(|s| s.started().elapsed());
-        let swap = self.surface.read(cx).swap();
+        let swap = self.swap;
         let divider = || div().flex_none().w(px(1.)).h_5().bg(theme.border);
         h_flex()
             .gap_3()
+            .flex_none()
+            .h_12()
             .px_3()
-            .py_2()
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.border)
@@ -315,6 +379,7 @@ impl ViewerWindow {
                         .label(t(cx, Text::MapCmdToCtrl))
                         .text_xs()
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.swap = *on;
                             this.surface.update(cx, |s, _| s.set_swap(*on));
                             cx.notify();
                         })),
@@ -345,23 +410,29 @@ impl ViewerWindow {
                     .on_click(cx.listener(|this, _, _, cx| this.end_session(cx))),
             )
     }
+}
 
-    /// An Alert in the band under the toolbar (Figma "Notice").
-    fn notice(id: &'static str, alert: Alert) -> impl IntoElement {
-        div()
-            .id(id)
-            .test_support()
+impl Render for ViewerHeader {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        // The window outlives its session until `SessionEnded` closes it.
+        let name = self
+            .model
+            .read(cx)
+            .session()
+            .map(|s| s.peer().name.clone())
+            .unwrap_or_default();
+        v_flex()
+            .w_full()
             .flex_none()
-            .px_3()
-            .py_2()
-            .child(alert)
+            .child(self.render_title_bar(&name, cx))
+            .child(self.render_toolbar(&name, cx))
     }
 }
 
 impl Render for ViewerWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
-        // The window outlives its session until `SessionEnded` closes it.
         let (name, os) = model
             .session()
             .map(|s| (s.peer().name.clone(), s.peer().os.clone()))
@@ -386,8 +457,14 @@ impl Render for ViewerWindow {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.render_title_bar(&name, cx))
-            .child(self.render_toolbar(&name, cx))
+            .child(
+                self.header.clone().cached(
+                    StyleRefinement::default()
+                        .w_full()
+                        .h(header_height())
+                        .flex_none(),
+                ),
+            )
             .children(unsupported_alert.map(|alert| Self::notice("view-only-unsupported", alert)))
             .when(fallback_notice, |this| {
                 this.child(Self::notice(

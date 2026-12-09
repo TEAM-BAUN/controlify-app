@@ -17,7 +17,7 @@ use controlify_platform::rawkeys::{RawKey, RawKeyListener};
 use futures::StreamExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent,
+    App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     Pixels, Point, ScrollEvent, Subscription, Task, TestSupportExt as _, Window, canvas, div, img,
 };
@@ -172,30 +172,52 @@ impl RemoteSurface {
     }
 
     /// 0..=1 within the frame; `None` on the bars or without a frame.
-    fn normalized(&self, position: Point<Pixels>, cx: &App) -> Option<(f32, f32)> {
+    /// With `clamp`, a point off the image maps to the nearest image edge.
+    fn normalized(&self, position: Point<Pixels>, clamp: bool, cx: &App) -> Option<(f32, f32)> {
         let frame = self.slot.read(cx).frame()?;
         let size = frame.size(0);
         let bounds = self.bounds.get();
         let local = position - bounds.origin;
-        Letterbox::fit(
+        let (x, y) = (local.x.as_f32(), local.y.as_f32());
+        let image = Letterbox::fit(
             (size.width.0.max(0) as u32, size.height.0.max(0) as u32),
             (bounds.size.width.as_f32(), bounds.size.height.as_f32()),
-        )
-        .to_normalized(local.x.as_f32(), local.y.as_f32())
+        );
+        if !clamp {
+            return image.to_normalized(x, y);
+        }
+        (image.width > 0.0 && image.height > 0.0).then(|| {
+            (
+                ((x - image.x) / image.width).clamp(0.0, 1.0),
+                ((y - image.y) / image.height).clamp(0.0, 1.0),
+            )
+        })
     }
 
     /// Sends a move to `position` if it is on the image; false otherwise.
     /// Never deduplicated: the target's own pointer may have moved since.
-    fn move_to(&self, position: Point<Pixels>, cx: &App) -> bool {
-        let (Some(monitor), Some((x, y))) = (self.monitor, self.normalized(position, cx)) else {
+    fn move_to(&self, position: Point<Pixels>, clamp: bool, cx: &App) -> bool {
+        let (Some(monitor), Some((x, y))) = (self.monitor, self.normalized(position, clamp, cx))
+        else {
             return false;
         };
         self.send(Msg::MouseMove { monitor, x, y }, cx);
         true
     }
 
+    /// Hover over the surface; drags go through [`Self::drag`].
     fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(ev.position, cx);
+        if !self.tracker.buttons_held() {
+            self.move_to(ev.position, false, cx);
+        }
+    }
+
+    /// Any move in the window while a button is held: past the image edge
+    /// the remote pointer stays pinned to that edge instead of stopping.
+    fn drag(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.tracker.buttons_held() {
+            self.move_to(ev.position, true, cx);
+        }
     }
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -203,7 +225,7 @@ impl RemoteSurface {
             return;
         };
         if self.input_allowed(cx)
-            && self.move_to(ev.position, cx)
+            && self.move_to(ev.position, false, cx)
             && let Some(msg) = self.tracker.button(button, true)
         {
             self.send(msg, cx);
@@ -218,7 +240,7 @@ impl RemoteSurface {
     }
 
     fn scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.move_to(ev.position, cx) {
+        if self.move_to(ev.position, false, cx) {
             let (dx, dy) = scroll_lines(ev.delta);
             self.send(Msg::Scroll { dx, dy }, cx);
         }
@@ -265,6 +287,7 @@ impl Render for RemoteSurface {
         let frame = self.slot.read(cx).frame().cloned();
         let bounds = self.bounds.clone();
         let fallback = self.fallback_keys();
+        let this = cx.entity().downgrade();
         div()
             .id("remote-surface")
             .test_support()
@@ -277,11 +300,21 @@ impl Render for RemoteSurface {
             .bg(AppColors::get(cx).viewer_background())
             .children(frame.map(|frame| img(frame).size_full().object_fit(ObjectFit::Contain)))
             .child(
-                canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
+                canvas(
+                    move |b, _, _| bounds.set(b),
+                    move |_, _, window, _| {
+                        // Window-wide, so a drag off the surface still moves.
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                let _ = this.update(cx, |s, cx| s.drag(ev, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_any_mouse_down(cx.listener(Self::mouse_down))
