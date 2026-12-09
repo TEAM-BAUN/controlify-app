@@ -145,6 +145,7 @@ pub enum Text {
     Copy,
     Paste,
     SelectAll,
+    ReceiveOn,
 }
 
 impl Text {
@@ -253,6 +254,7 @@ impl Text {
         Text::Copy,
         Text::Paste,
         Text::SelectAll,
+        Text::ReceiveOn,
     ];
 }
 
@@ -400,6 +402,7 @@ fn en(t: Text) -> &'static str {
         Text::Copy => "Copy",
         Text::Paste => "Paste",
         Text::SelectAll => "Select All",
+        Text::ReceiveOn => "On",
     }
 }
 
@@ -553,6 +556,7 @@ fn tr(t: Text) -> &'static str {
         Text::Copy => "Kopyala",
         Text::Paste => "Yapıştır",
         Text::SelectAll => "Tümünü Seç",
+        Text::ReceiveOn => "Açık",
     }
 }
 

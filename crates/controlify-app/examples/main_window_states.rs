@@ -65,7 +65,8 @@ fn main() {
             } else {
                 Rc::new(Demo)
             };
-            let model = cx.new(|_| AppModel::new(port, config).with_device_id("R3MZ8KPT".into()));
+            let model =
+                cx.new(|cx| AppModel::new(port, config, cx).with_device_id("R3MZ8KPT".into()));
             let receiving = state != "19:653";
             let peers = if state == "7:163" {
                 Vec::new()

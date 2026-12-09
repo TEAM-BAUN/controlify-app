@@ -3,12 +3,13 @@
 #[path = "support/fake_port.rs"]
 mod fake_port;
 
+use std::cell::Cell;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::Duration;
 
 use controlify_app::config::Config;
-use controlify_app::runtime::{PeerView, RuntimeCommand, RuntimeEvent, Target};
+use controlify_app::runtime::{PeerView, Requester, RuntimeCommand, RuntimeEvent, Target};
 use controlify_app::text::{I18n, Lang};
 use controlify_app::ui::bridge::Offline;
 use controlify_app::ui::main_window::MainWindow;
@@ -30,12 +31,14 @@ struct Opened {
 
 fn open_with(
     port: Rc<dyn RuntimePort>,
+    edit: impl FnOnce(AppModel) -> AppModel,
     cx: &mut TestAppContext,
 ) -> (Entity<AppModel>, WindowHandle<Root>) {
     cx.update(gpui_kit::init);
     cx.update(|cx| cx.set_global(I18n(Lang::En)));
-    let model =
-        cx.new(|_| AppModel::new(port, Config::defaults()).with_device_id("R3MZ8KPT".into()));
+    let model = cx.new(|cx| {
+        edit(AppModel::new(port, Config::defaults(), cx).with_device_id("R3MZ8KPT".into()))
+    });
     let view_model = model.clone();
     let window = cx.open_window(
         size(px(760.), px(720.)),
@@ -48,8 +51,12 @@ fn open_with(
 }
 
 fn open(cx: &mut TestAppContext) -> Opened {
+    open_edited(|m| m, cx)
+}
+
+fn open_edited(edit: impl FnOnce(AppModel) -> AppModel, cx: &mut TestAppContext) -> Opened {
     let port = FakePort::default();
-    let (model, window) = open_with(Rc::new(port.clone()), cx);
+    let (model, window) = open_with(Rc::new(port.clone()), edit, cx);
     Opened {
         port,
         model,
@@ -249,7 +256,7 @@ fn empty_state_when_no_peers(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn offline_disables_receive_and_connect(cx: &mut TestAppContext) {
-    let (model, window) = open_with(Rc::new(Offline), cx);
+    let (model, window) = open_with(Rc::new(Offline), |m| m, cx);
     model.update(cx, |m, cx| m.set_address("10.0.0.2".into(), cx));
     cx.run_until_parked();
     cx.update_window(window.into(), |_, window, cx| {
@@ -263,10 +270,132 @@ fn offline_disables_receive_and_connect(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn closing_main_window_is_allowed(cx: &mut TestAppContext) {
-    let o = open(cx);
-    // The handler quits the app; the test platform's quit does nothing, so
-    // only the close itself is observable here.
+fn closing_main_window_quits(cx: &mut TestAppContext) {
+    let quits = Rc::new(Cell::new(0));
+    let count = quits.clone();
+    let o = open_edited(
+        move |m| m.with_quit(move |_| count.set(count.get() + 1)),
+        cx,
+    );
     let mut visual = VisualTestContext::from_window(o.window.into(), cx);
     assert!(visual.simulate_close());
+    assert_eq!(quits.get(), 1);
+}
+
+#[gpui_kit::test]
+fn selecting_a_row_clears_the_typed_address(cx: &mut TestAppContext) {
+    let o = open(cx);
+    apply(
+        &o.model,
+        RuntimeEvent::Peers(vec![peer("AAAA1111", false)]),
+        cx,
+    );
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("address", cx);
+        window.input("10.0.0.2", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(o.model.read(cx).address_input(), "10.0.0.2"));
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.click("device-AAAA1111".to_string(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("address").value(), Some(""));
+    })
+    .unwrap();
+    cx.read(|cx| assert_eq!(o.model.read(cx).selected(), Some("AAAA1111")));
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.click("address", cx);
+        window.input("10.0.0.3", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(o.model.read(cx).selected(), None);
+        assert_eq!(o.model.read(cx).address_input(), "10.0.0.3");
+    });
+}
+
+#[gpui_kit::test]
+fn mode_tab_click_sets_mode(cx: &mut TestAppContext) {
+    let o = open(cx);
+    o.model
+        .update(cx, |m, cx| m.set_address("10.0.0.2".into(), cx));
+    cx.run_until_parked();
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Tab ids are their index inside the bar.
+        window.within("mode").click(1usize, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(o.model.read(cx).mode(), &Mode::FileTransfer));
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("connect", cx);
+        window.within("mode").click(0usize, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        o.port.sent(),
+        vec![RuntimeCommand::Connect {
+            target: Target::Address("10.0.0.2".into()),
+            mode: Mode::FileTransfer,
+        }]
+    );
+    cx.read(|cx| assert_eq!(o.model.read(cx).mode(), &Mode::RemoteControl));
+}
+
+fn receiving_on() -> RuntimeEvent {
+    RuntimeEvent::Receiving {
+        on: true,
+        addr: Some("192.168.1.14:54546".parse().unwrap()),
+    }
+}
+
+fn shows_countdown(o: &Opened, cx: &mut TestAppContext) -> (bool, bool) {
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        (
+            window.try_find("receive-countdown").is_some(),
+            window.try_find("receive-on").is_some(),
+        )
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn receive_chip_drops_the_countdown_during_a_session(cx: &mut TestAppContext) {
+    let o = open(cx);
+    apply(&o.model, receiving_on(), cx);
+    assert_eq!(shows_countdown(&o, cx), (true, false));
+    apply(
+        &o.model,
+        RuntimeEvent::SessionStarted {
+            mode: Mode::FileTransfer,
+            initiator: false,
+            peer: Requester {
+                id: "AAAA1111".into(),
+                name: "peer".into(),
+                os: "linux".into(),
+                ip: None,
+            },
+        },
+        cx,
+    );
+    assert_eq!(shows_countdown(&o, cx), (false, true));
+}
+
+#[gpui_kit::test]
+fn receive_chip_drops_the_countdown_after_the_window(cx: &mut TestAppContext) {
+    // A zero window: receiving outlives it at once, as a session would.
+    let o = open_edited(|m| m.with_receive_window(Duration::ZERO), cx);
+    apply(&o.model, receiving_on(), cx);
+    assert_eq!(shows_countdown(&o, cx), (false, true));
 }

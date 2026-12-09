@@ -108,10 +108,11 @@ fn position(t: Text) -> usize {
         Text::Copy => 101,
         Text::Paste => 102,
         Text::SelectAll => 103,
+        Text::ReceiveOn => 104,
     }
 }
 
-const VARIANTS: usize = 104;
+const VARIANTS: usize = 105;
 
 #[test]
 fn every_text_nonempty_in_both_langs() {

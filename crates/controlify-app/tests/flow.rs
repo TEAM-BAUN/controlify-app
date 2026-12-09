@@ -3,7 +3,7 @@
 #[path = "support/fake_port.rs"]
 mod fake_port;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,8 +26,8 @@ fn setup(
     cx.update(|cx| cx.set_global(I18n(Lang::En)));
     let port = FakePort::default();
     let shared: Rc<dyn RuntimePort> = Rc::new(port.clone());
-    let model = cx.new(|_| {
-        AppModel::new(shared, Config::defaults()).with_permission_check(permissions_granted)
+    let model = cx.new(|cx| {
+        AppModel::new(shared, Config::defaults(), cx).with_permission_check(permissions_granted)
     });
     (port, model)
 }
@@ -399,9 +399,25 @@ fn frame_ready_keeps_one_image(cx: &mut TestAppContext) {
     let (port, model) = setup(cx, || true);
     port.frames.borrow_mut().extend([frame(1), frame(2)]);
     apply(&model, RuntimeEvent::FrameReady, cx);
-    let first = cx.read(|cx| model.read(cx).frame().cloned().expect("first frame"));
+    let first = cx.read(|cx| {
+        model
+            .read(cx)
+            .frame_slot()
+            .read(cx)
+            .frame()
+            .cloned()
+            .expect("first frame")
+    });
     apply(&model, RuntimeEvent::FrameReady, cx);
-    let second = cx.read(|cx| model.read(cx).frame().cloned().expect("second frame"));
+    let second = cx.read(|cx| {
+        model
+            .read(cx)
+            .frame_slot()
+            .read(cx)
+            .frame()
+            .cloned()
+            .expect("second frame")
+    });
     assert!(!Arc::ptr_eq(&first, &second));
     assert_eq!(
         Arc::strong_count(&first),
@@ -412,7 +428,12 @@ fn frame_ready_keeps_one_image(cx: &mut TestAppContext) {
     drop(first);
     // An empty slot keeps the current frame.
     apply(&model, RuntimeEvent::FrameReady, cx);
-    cx.read(|cx| assert!(Arc::ptr_eq(model.read(cx).frame().unwrap(), &second)));
+    cx.read(|cx| {
+        assert!(Arc::ptr_eq(
+            model.read(cx).frame_slot().read(cx).frame().unwrap(),
+            &second
+        ))
+    });
 }
 
 #[gpui_kit::test]
@@ -420,18 +441,44 @@ fn replaced_and_ended_frames_leave_the_atlas(cx: &mut TestAppContext) {
     let (port, model) = setup(cx, || true);
     let dropped: Rc<RefCell<Vec<ImageId>>> = Rc::default();
     let log = dropped.clone();
-    model.update(cx, |m, _| {
-        m.set_image_drop(Box::new(move |image, _| log.borrow_mut().push(image.id)));
+    let slot = cx.read(|cx| model.read(cx).frame_slot());
+    slot.update(cx, |s, _| {
+        s.set_image_drop(Box::new(move |image, _| log.borrow_mut().push(image.id)));
     });
     port.frames.borrow_mut().extend([frame(1), frame(2)]);
     apply(&model, RuntimeEvent::FrameReady, cx);
-    let first = cx.read(|cx| model.read(cx).frame().unwrap().id);
+    let first = cx.read(|cx| model.read(cx).frame_slot().read(cx).frame().unwrap().id);
     assert!(dropped.borrow().is_empty());
     apply(&model, RuntimeEvent::FrameReady, cx);
-    let second = cx.read(|cx| model.read(cx).frame().unwrap().id);
+    let second = cx.read(|cx| model.read(cx).frame_slot().read(cx).frame().unwrap().id);
     assert_eq!(*dropped.borrow(), vec![first]);
     apply(&model, RuntimeEvent::SessionEnded { by_peer: true }, cx);
     assert_eq!(*dropped.borrow(), vec![first, second]);
+}
+
+#[gpui_kit::test]
+fn frame_ready_notifies_only_the_frame_slot(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    let slot = cx.read(|cx| model.read(cx).frame_slot());
+    let model_calls = Rc::new(Cell::new(0));
+    let slot_calls = Rc::new(Cell::new(0));
+    cx.update(|cx| {
+        let calls = model_calls.clone();
+        cx.observe(&model, move |_, _| calls.set(calls.get() + 1))
+            .detach();
+        let calls = slot_calls.clone();
+        cx.observe(&slot, move |_, _| calls.set(calls.get() + 1))
+            .detach();
+    });
+    port.frames.borrow_mut().push_back(frame(1));
+    apply(&model, RuntimeEvent::FrameReady, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        model_calls.get(),
+        0,
+        "a frame must not redraw model observers"
+    );
+    assert_eq!(slot_calls.get(), 1);
 }
 
 #[gpui_kit::test]

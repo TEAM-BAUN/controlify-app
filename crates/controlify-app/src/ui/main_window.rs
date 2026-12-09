@@ -83,8 +83,9 @@ impl MainWindow {
         ];
         // Closing the main window quits on every OS; the runtime bridge sends
         // `Shutdown` when the app quits.
-        window.on_window_should_close(cx, |_, cx| {
-            cx.quit();
+        let quit = model.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = quit.update(cx, |m, cx| m.quit(cx));
             true
         });
         let tick = cx.spawn(async move |this, cx| {
@@ -212,7 +213,11 @@ impl MainWindow {
         let model = self.model.read(cx);
         let theme = cx.theme();
         let receiving = model.receiving();
-        let tag = match model.receiving_left() {
+        // A session keeps receiving on past the window: no countdown then.
+        let countdown = model
+            .receiving_left()
+            .filter(|left| !left.is_zero() && model.session().is_none());
+        let tag = match countdown {
             Some(left) => {
                 let secs = left.as_secs();
                 let time = format!("{}:{:02}", secs / 60, secs % 60);
@@ -225,6 +230,12 @@ impl MainWindow {
                             .child(fill(t(cx, Text::VisibleFor), &[("time", &time)])),
                     )
             }
+            None if receiving => tint_tag(theme.info, INFO_TINT).child(
+                div()
+                    .id("receive-on")
+                    .test_support()
+                    .child(t(cx, Text::ReceiveOn)),
+            ),
             None => chip(theme.muted, theme.muted_foreground).child(t(cx, Text::ReceiveOff)),
         };
         let hint = if receiving {

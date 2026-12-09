@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use controlify_net::msg::{Mode, MonitorInfo, ViewOnlyReason};
 use controlify_platform::jpeg::Bgra;
-use gpui_kit::{App, Context, RenderImage};
+use gpui_kit::{App, AppContext as _, Context, Entity, RenderImage};
 
 use crate::address::parse_address;
 use crate::config::Config;
@@ -157,6 +157,34 @@ impl FileRow {
 /// Frees a frame from the sprite atlas.
 pub type ImageDrop = Box<dyn Fn(Arc<RenderImage>, &mut App)>;
 
+/// The newest remote frame, in its own entity so a frame (up to 30 a second)
+/// redraws only the views that observe this slot, not every model observer.
+pub struct FrameSlot {
+    frame: Option<Arc<RenderImage>>,
+    /// Frees a frame from every window's sprite atlas; tests count calls.
+    drop_image: ImageDrop,
+}
+
+impl FrameSlot {
+    /// The newest frame. The slot frees the one it replaces (and the last
+    /// one at session end) from the sprite atlas; views only display it.
+    pub fn frame(&self) -> Option<&Arc<RenderImage>> {
+        self.frame.as_ref()
+    }
+
+    /// Replaces how replaced frames are freed (tests).
+    pub fn set_image_drop(&mut self, drop_image: ImageDrop) {
+        self.drop_image = drop_image;
+    }
+
+    fn set(&mut self, frame: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
+        if let Some(old) = std::mem::replace(&mut self.frame, frame) {
+            (self.drop_image)(old, cx);
+        }
+        cx.notify();
+    }
+}
+
 pub struct AppModel {
     port: Rc<dyn RuntimePort>,
     config: Config,
@@ -179,14 +207,16 @@ pub struct AppModel {
     view_only: Option<ViewOnlyReason>,
     clipboard_active: bool,
     stream_failed: Option<String>,
-    frame: Option<Arc<RenderImage>>,
-    /// Frees a frame from every window's sprite atlas; tests count calls.
-    drop_image: ImageDrop,
+    frame_slot: Entity<FrameSlot>,
     files: Vec<FileRow>,
+    /// Closing the main window calls this; tests observe it.
+    quit: Box<dyn Fn(&mut App)>,
+    /// How long receiving stays on by itself (the countdown's start).
+    receive_window: Duration,
 }
 
 impl AppModel {
-    pub fn new(port: Rc<dyn RuntimePort>, config: Config) -> Self {
+    pub fn new(port: Rc<dyn RuntimePort>, config: Config, cx: &mut App) -> Self {
         AppModel {
             port,
             config,
@@ -205,9 +235,13 @@ impl AppModel {
             view_only: None,
             clipboard_active: false,
             stream_failed: None,
-            frame: None,
-            drop_image: Box::new(|image, cx| cx.drop_image(image, None)),
+            frame_slot: cx.new(|_| FrameSlot {
+                frame: None,
+                drop_image: Box::new(|image, cx| cx.drop_image(image, None)),
+            }),
             files: Vec::new(),
+            quit: Box::new(|cx| cx.quit()),
+            receive_window: RECEIVE_WINDOW,
         }
     }
 
@@ -223,9 +257,16 @@ impl AppModel {
         self
     }
 
-    /// Replaces how replaced frames are freed (tests).
-    pub fn set_image_drop(&mut self, drop_image: ImageDrop) {
-        self.drop_image = drop_image;
+    /// Replaces `cx.quit()` (tests).
+    pub fn with_quit(mut self, quit: impl Fn(&mut App) + 'static) -> Self {
+        self.quit = Box::new(quit);
+        self
+    }
+
+    /// Replaces `RECEIVE_WINDOW` for the countdown (tests).
+    pub fn with_receive_window(mut self, window: Duration) -> Self {
+        self.receive_window = window;
+        self
     }
 
     pub fn apply(
@@ -234,6 +275,18 @@ impl AppModel {
         window_intents: &mut Vec<WindowIntent>,
         cx: &mut Context<Self>,
     ) {
+        if let RuntimeEvent::FrameReady = ev {
+            // Only the slot's observers redraw for a frame.
+            if let Some(frame) = self.port.take_frame() {
+                match render_image(frame) {
+                    Some(image) => self
+                        .frame_slot
+                        .update(cx, |slot, cx| slot.set(Some(Arc::new(image)), cx)),
+                    None => log::warn!("frame buffer does not match its size, dropped"),
+                }
+            }
+            return;
+        }
         match ev {
             RuntimeEvent::Receiving { on, addr } => {
                 if !on {
@@ -310,23 +363,11 @@ impl AppModel {
                 // The runtime never sends `ClipboardActive(false)`.
                 self.clipboard_active = false;
                 self.stream_failed = None;
-                if let Some(old) = self.frame.take() {
-                    (self.drop_image)(old, cx);
-                }
+                self.frame_slot.update(cx, |slot, cx| slot.set(None, cx));
                 self.files.clear();
             }
-            RuntimeEvent::FrameReady => {
-                if let Some(frame) = self.port.take_frame() {
-                    match render_image(frame) {
-                        Some(image) => {
-                            if let Some(old) = self.frame.replace(Arc::new(image)) {
-                                (self.drop_image)(old, cx);
-                            }
-                        }
-                        None => log::warn!("frame buffer does not match its size, dropped"),
-                    }
-                }
-            }
+            // Handled above, without notifying model observers.
+            RuntimeEvent::FrameReady => {}
             RuntimeEvent::Monitors(monitors) => self.monitors = monitors,
             RuntimeEvent::ViewOnly(reason) => self.view_only = reason,
             RuntimeEvent::ClipboardActive(on) => self.clipboard_active = on,
@@ -479,9 +520,15 @@ impl AppModel {
     }
 
     /// Time until receiving turns itself off; `None` while not receiving.
+    /// Zero once the window has passed (a session keeps receiving on).
     pub fn receiving_left(&self) -> Option<Duration> {
         self.receiving_since
-            .map(|since| RECEIVE_WINDOW.saturating_sub(since.elapsed()))
+            .map(|since| self.receive_window.saturating_sub(since.elapsed()))
+    }
+
+    /// Quits the app (`cx.quit()` unless replaced by `with_quit`).
+    pub fn quit(&mut self, cx: &mut Context<Self>) {
+        (self.quit)(cx);
     }
 
     /// The runtime did not start: nothing can be received or sent.
@@ -538,10 +585,9 @@ impl AppModel {
         self.stream_failed.as_deref()
     }
 
-    /// The newest frame. The model frees the one it replaces (and the last
-    /// one at session end) from the sprite atlas; views only display it.
-    pub fn frame(&self) -> Option<&Arc<RenderImage>> {
-        self.frame.as_ref()
+    /// Observe this, not the model, to redraw on new frames.
+    pub fn frame_slot(&self) -> Entity<FrameSlot> {
+        self.frame_slot.clone()
     }
 
     pub fn files(&self) -> &[FileRow] {

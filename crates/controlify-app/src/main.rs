@@ -53,11 +53,11 @@ fn main() {
             theme::apply(cx);
             cx.set_global(I18n(config.lang));
             let model = cx.new(|cx| match start_runtime(&config, cx.weak_entity(), cx) {
-                Ok((bridge, id)) => AppModel::new(Rc::new(bridge), config).with_device_id(id),
+                Ok((bridge, id)) => AppModel::new(Rc::new(bridge), config, cx).with_device_id(id),
                 Err(err) => {
                     log::error!("runtime not started, running offline: {err}");
                     let port: Rc<dyn RuntimePort> = Rc::new(Offline);
-                    AppModel::new(port, config)
+                    AppModel::new(port, config, cx)
                 }
             });
             let options = WindowOptions {
