@@ -41,6 +41,7 @@ fn config() -> Config {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn model(
     port: &FakePort,
     path: &Path,
