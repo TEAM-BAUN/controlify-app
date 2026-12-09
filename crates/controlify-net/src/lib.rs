@@ -2,6 +2,7 @@
 //! prioritized multiplexing and file transfer.
 
 pub mod chunk;
+pub mod discovery;
 pub mod identity;
 pub mod listener;
 pub mod msg;
