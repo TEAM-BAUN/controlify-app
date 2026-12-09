@@ -1,0 +1,19 @@
+[package]
+name = "controlify-app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+controlify-platform = { version = "0.1.0", path = "../controlify-platform" }
+futures = "0.3.34"
+gpui-kit = "0.13"
+image = { version = "0.25", default-features = false }
+raw-window-handle = "0.6"
+smallvec = "1.16"
+
+[dev-dependencies]
+gpui-kit = { version = "0.13", features = ["test-support"] }
+
+[[bin]]
+name = "controlify"
+path = "src/main.rs"
