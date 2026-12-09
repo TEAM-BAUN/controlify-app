@@ -92,6 +92,14 @@ pub(super) struct Remote {
     decoder: Option<JoinHandle<()>>,
 }
 
+impl Remote {
+    /// A view-only target (by choice or unsupported) takes nothing from the
+    /// viewer, clipboard included; the viewer always takes the target's.
+    fn accepts_peer_clipboard(&self) -> bool {
+        self.viewer || !(self.view_only || self.unsupported)
+    }
+}
+
 fn quality_setting(q: Quality) -> QualitySetting {
     match q {
         Quality::Auto => QualitySetting::Auto,
@@ -235,7 +243,11 @@ impl Coordinator {
         };
         match msg {
             Msg::Clipboard { text } => {
-                if let Some(c) = &remote.clipboard {
+                if let Some(c) = remote
+                    .clipboard
+                    .as_ref()
+                    .filter(|_| remote.accepts_peer_clipboard())
+                {
                     c.apply_remote(text);
                 }
             }
@@ -313,5 +325,31 @@ impl Coordinator {
             }
             StreamerEvent::Failed(e) => self.emit(RuntimeEvent::StreamFailed(e.to_string())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn remote(viewer: bool, view_only: bool, unsupported: bool) -> Remote {
+        Remote {
+            viewer,
+            streamer: None,
+            input: None,
+            unsupported,
+            view_only,
+            clipboard: None,
+            decoder: None,
+        }
+    }
+
+    #[test]
+    fn target_ignores_peer_clipboard_while_view_only() {
+        assert!(remote(false, false, false).accepts_peer_clipboard());
+        assert!(!remote(false, true, false).accepts_peer_clipboard());
+        assert!(!remote(false, false, true).accepts_peer_clipboard());
+        // The viewer always takes the target's clipboard.
+        assert!(remote(true, false, false).accepts_peer_clipboard());
     }
 }
