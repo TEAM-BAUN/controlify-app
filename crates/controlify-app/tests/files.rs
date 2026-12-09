@@ -109,10 +109,20 @@ fn send_file_both_directions() {
         (&mut a, a_id, b_id, &b_bytes),
         (&mut b, b_id, a_id, &a_bytes),
     ] {
-        assert_eq!(wait_end(peer, sent), FileUpdate::Sent { id: sent });
-        let FileUpdate::Saved { path, .. } = wait_end(peer, got) else {
-            panic!("incoming {got} not saved; seen {:#?}", peer.log);
-        };
+        // `Sent` and `Saved` may come in either order.
+        let (mut was_sent, mut saved) = (false, None);
+        peer.wait_for(WAIT, |e| {
+            match file(e) {
+                Some(FileUpdate::Sent { id }) if *id == sent => was_sent = true,
+                Some(FileUpdate::Saved { id, path }) if *id == got => saved = Some(path.clone()),
+                Some(FileUpdate::Cancelled { .. } | FileUpdate::Failed { .. }) => {
+                    panic!("transfer ended early: {e:?}")
+                }
+                _ => {}
+            }
+            was_sent && saved.is_some()
+        });
+        let path = saved.unwrap();
         assert_eq!(&fs::read(&path).unwrap(), bytes);
         assert_eq!(path.parent(), Some(peer.downloads.path()));
     }
@@ -181,6 +191,19 @@ fn shutdown_mid_transfer_cleans_part() {
         assert!(Instant::now() < deadline, "the .part outlived shutdown");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn refused_offer_stops_sender() {
+    let mut a = TestPeer::start_with(|_| {});
+    // The sink cannot create a `.part` in a folder that does not exist.
+    let mut b = TestPeer::start_with(|o| o.downloads = o.downloads.join("missing"));
+    start_session(&mut a, &mut b, Mode::FileTransfer);
+    let src = tempfile::tempdir().unwrap();
+    let id = send(&mut a, big_file(&src));
+
+    assert_eq!(wait_end(&mut b, id), FileUpdate::Cancelled { id });
+    assert_eq!(wait_end(&mut a, id), FileUpdate::Cancelled { id });
 }
 
 #[test]

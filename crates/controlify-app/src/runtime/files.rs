@@ -10,6 +10,7 @@
 //! file gets exactly one terminal event.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,13 +19,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use controlify_net::file::{FileEvent, FileSink, send_file};
-use controlify_net::msg::Msg;
+use controlify_net::msg::{Msg, Stream};
 use controlify_net::session::Session;
 
 use super::{Coordinator, Input, RuntimeEvent};
 
 /// Progress events per file are at most one per this interval.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+/// How often the sender, waiting for its last chunks to go out, checks for cancel.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FileUpdate {
@@ -104,6 +107,21 @@ fn due(last: &mut Option<Instant>) -> bool {
     true
 }
 
+/// Waits until the File queue is written out. `send_file` returns once
+/// `FileEnd` is queued; without this an End session right after `Sent` would
+/// put `Bye` (Control stream) ahead of the file's last chunks. It does not
+/// mean the peer saved the file: the protocol has no receipt.
+fn drain(session: &Session, cancel: &AtomicBool) -> io::Result<()> {
+    while !cancel.load(Ordering::SeqCst) {
+        match session.wait_queue_below_timeout(Stream::File, 1, CANCEL_POLL) {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(e) => return Err(io::Error::new(io::ErrorKind::BrokenPipe, e)),
+        }
+    }
+    Ok(())
+}
+
 fn sender_thread(
     session: Session,
     generation: u64,
@@ -124,7 +142,8 @@ fn sender_thread(
                 if due(&mut last) {
                     report(FileUpdate::Progress { id: job.id, done });
                 }
-            });
+            })
+            .and_then(|()| drain(&session, &job.cancel));
             if job.cancel.load(Ordering::SeqCst) {
                 continue;
             }
