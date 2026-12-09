@@ -2,6 +2,7 @@ pub mod assets;
 pub mod bridge;
 pub mod main_window;
 pub mod model;
+pub mod notifier;
 pub mod remote_surface;
 pub mod request_dialogs;
 pub mod theme;
@@ -14,7 +15,6 @@ pub mod widgets {
 
 use std::mem;
 
-use controlify_net::msg::Mode;
 use gpui_kit::component::{ActiveTheme, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -24,6 +24,7 @@ use gpui_kit::{
 
 use crate::text::{Text, t};
 use model::{AppModel, WindowIntent};
+use notifier::{NotifierWindow, notifier_height};
 use viewer::ViewerWindow;
 
 /// Holds the handles of every secondary window and executes
@@ -71,19 +72,26 @@ impl WindowManager {
                     cx,
                 ),
                 WindowIntent::OpenNotifier(mode) => {
-                    let (label, height) = match mode {
-                        Mode::RemoteControl => (Text::RemoteControl, 274.),
-                        Mode::FileTransfer => (Text::FileTransfer, 144.),
+                    let height = notifier_height(&mode, model.read(cx).capabilities());
+                    let options = WindowOptions {
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Controlify".into()),
+                            ..Default::default()
+                        }),
+                        // Stays above other apps; Gate B: PopUp on every OS.
+                        kind: WindowKind::PopUp,
+                        is_resizable: false,
+                        ..Default::default()
                     };
-                    // Stays above other apps; Gate B: PopUp on every OS.
-                    let kind = WindowKind::PopUp;
-                    placeholder(
+                    open(
                         Slot::Session,
-                        label,
-                        size(px(340.), px(height)),
-                        kind,
+                        options,
+                        size(px(340.), height),
                         model,
                         cx,
+                        move |model, window, cx| {
+                            cx.new(|cx| NotifierWindow::new(model, mode, window, cx))
+                        },
                     )
                 }
                 WindowIntent::CloseSessionWindows => {
@@ -122,8 +130,8 @@ impl WindowManager {
     }
 }
 
-/// shortcut: windows other than the viewer are placeholders until Tasks
-/// 16–18 replace them.
+/// shortcut: windows other than the viewer and the notifier are
+/// placeholders until Tasks 17–18 replace them.
 fn placeholder(
     slot: Slot,
     label: Text,

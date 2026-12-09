@@ -84,11 +84,6 @@ pub enum Text {
     QualityAuto,
     QualityHigh,
     QualityLow,
-    /// `{name}`
-    ViewOnlyByPeer,
-    /// `{name}`
-    ViewOnlyWayland,
-    WaylandKeyboard,
     IsControlling,
     IsExchangingFiles,
     StopInputHint,
@@ -161,6 +156,8 @@ pub enum Text {
     ViewOnlyWaylandHint,
     /// `{name}`
     ViewOnlyNoInput,
+    ElevatedWindowsNote,
+    WaylandViewOnlyNote,
 }
 
 impl Text {
@@ -216,9 +213,6 @@ impl Text {
         Text::QualityAuto,
         Text::QualityHigh,
         Text::QualityLow,
-        Text::ViewOnlyByPeer,
-        Text::ViewOnlyWayland,
-        Text::WaylandKeyboard,
         Text::IsControlling,
         Text::IsExchangingFiles,
         Text::StopInputHint,
@@ -281,6 +275,8 @@ impl Text {
         Text::ViewOnlyWaylandTitle,
         Text::ViewOnlyWaylandHint,
         Text::ViewOnlyNoInput,
+        Text::ElevatedWindowsNote,
+        Text::WaylandViewOnlyNote,
     ];
 }
 
@@ -357,11 +353,6 @@ fn en(t: Text) -> &'static str {
         Text::QualityAuto => "Auto",
         Text::QualityHigh => "High",
         Text::QualityLow => "Low",
-        Text::ViewOnlyByPeer => {
-            "{name} stopped your mouse and keyboard. You can still see their screen."
-        }
-        Text::ViewOnlyWayland => "{name} uses Wayland, so you can only see their screen.",
-        Text::WaylandKeyboard => "On Wayland, some keys may not reach the other computer.",
         Text::IsControlling => "Is controlling this computer",
         Text::IsExchangingFiles => "Is exchanging files with this computer",
         Text::StopInputHint => "Stop their mouse and keyboard. They can still see your screen.",
@@ -452,6 +443,8 @@ fn en(t: Text) -> &'static str {
         Text::ViewOnlyNoInput => {
             "{name} cannot accept mouse or keyboard input. You can watch the screen and sync the clipboard."
         }
+        Text::ElevatedWindowsNote => "Input can't reach windows running as administrator.",
+        Text::WaylandViewOnlyNote => "Wayland: they can see your screen but can't control it.",
     }
 }
 
@@ -530,13 +523,6 @@ fn tr(t: Text) -> &'static str {
         Text::QualityAuto => "Otomatik",
         Text::QualityHigh => "Yüksek",
         Text::QualityLow => "Düşük",
-        Text::ViewOnlyByPeer => {
-            "{name} farenizi ve klavyenizi durdurdu. Ekranını görmeye devam edebilirsiniz."
-        }
-        Text::ViewOnlyWayland => {
-            "{name} Wayland kullanıyor, bu yüzden yalnız ekranını görebilirsiniz."
-        }
-        Text::WaylandKeyboard => "Wayland'de bazı tuşlar diğer bilgisayara ulaşmayabilir.",
         Text::IsControlling => "Bu bilgisayarı kontrol ediyor",
         Text::IsExchangingFiles => "Bu bilgisayarla dosya alışverişi yapıyor",
         Text::StopInputHint => {
@@ -627,6 +613,8 @@ fn tr(t: Text) -> &'static str {
         Text::ViewOnlyNoInput => {
             "{name} fare veya klavye girdisi kabul edemiyor. Ekranı izleyebilir ve panoyu eşitleyebilirsiniz."
         }
+        Text::ElevatedWindowsNote => "Yönetici olarak çalışan pencerelere girdi ulaşamaz.",
+        Text::WaylandViewOnlyNote => "Wayland: ekranınızı görebilirler ama kontrol edemezler.",
     }
 }
 

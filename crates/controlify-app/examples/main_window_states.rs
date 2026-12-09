@@ -13,6 +13,10 @@
 //! The viewer over a synthetic 2560×1600 frame: `13:364` (two monitors,
 //! clipboard synced), `13:420` (view only, the target cannot inject, a Linux
 //! peer) and `19:877` (view only, stopped by the other side).
+//!
+//! The session notifier on the controlled side: `13:469` (remote control
+//! with the Windows note, forced on every OS), `19:876` (remote control with
+//! this machine's own capabilities) and `13:498` (file transfer).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,10 +28,11 @@ use controlify_app::ui::WindowManager;
 use controlify_app::ui::assets::{AppAssets, load_fonts};
 use controlify_app::ui::bridge::Offline;
 use controlify_app::ui::main_window::MainWindow;
-use controlify_app::ui::model::{AppModel, RuntimePort};
+use controlify_app::ui::model::{AppModel, RuntimePort, WindowIntent};
 use controlify_app::ui::theme;
 use controlify_net::msg::{Mode, MonitorInfo, ViewOnlyReason};
 use controlify_platform::jpeg::Bgra;
+use controlify_platform::permissions::{Capabilities, Limitation};
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Bounds, WindowBounds, WindowOptions, px, size};
@@ -108,6 +113,33 @@ fn open_viewer(model: &gpui_kit::Entity<AppModel>, state: &str, cx: &mut App) {
     WindowManager::execute(intents, model, cx);
 }
 
+/// Opens only the notifier for a session where this side is the target.
+fn open_notifier(model: &gpui_kit::Entity<AppModel>, state: &str, cx: &mut App) {
+    let mut intents = Vec::new();
+    model.update(cx, |m, cx| {
+        m.apply(
+            RuntimeEvent::SessionStarted {
+                mode: if state == "13:498" {
+                    Mode::FileTransfer
+                } else {
+                    Mode::RemoteControl
+                },
+                initiator: false,
+                peer: Requester {
+                    id: "R3MZ8KPT".into(),
+                    name: "Ahmet's MacBook Air".into(),
+                    os: "macos".into(),
+                    ip: "192.168.1.14".parse().ok(),
+                },
+            },
+            &mut intents,
+            cx,
+        )
+    });
+    intents.retain(|i| matches!(i, WindowIntent::OpenNotifier(_)));
+    WindowManager::execute(intents, model, cx);
+}
+
 fn peer(id: &str, name: &str, os: &str, busy: bool, compatible: bool) -> PeerView {
     PeerView {
         id: id.into(),
@@ -148,8 +180,20 @@ fn main() {
                 let frame = viewer.then(|| synthetic_frame(2560, 1600));
                 Rc::new(Demo(RefCell::new(frame)))
             };
-            let model =
-                cx.new(|cx| AppModel::new(port, config, cx).with_device_id("R3MZ8KPT".into()));
+            let notifier = ["13:469", "19:876", "13:498"].contains(&state.as_str());
+            let windows_note = state == "13:469";
+            let model = cx.new(|cx| {
+                let model = AppModel::new(port, config, cx).with_device_id("R3MZ8KPT".into());
+                if windows_note {
+                    model.with_capabilities(Capabilities {
+                        capture: true,
+                        input: true,
+                        note: Some(Limitation::WindowsElevatedWindows),
+                    })
+                } else {
+                    model
+                }
+            });
             let receiving = state != "19:653";
             let peers = if state == "7:163" {
                 Vec::new()
@@ -186,6 +230,10 @@ fn main() {
             };
             if viewer {
                 open_viewer(&model, &state, cx);
+                return;
+            }
+            if notifier {
+                open_notifier(&model, &state, cx);
                 return;
             }
             gpui_kit::open_window(options, cx, move |window, cx| {

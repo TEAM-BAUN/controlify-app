@@ -1,0 +1,204 @@
+//! The session notifier (Figma `13:469` remote control with the Windows
+//! note, `13:498` file transfer): the small always-on-top window the
+//! controlled side sees, and the target of a file session.
+
+use std::time::Duration;
+
+use controlify_net::msg::Mode;
+use controlify_platform::permissions::{Capabilities, Limitation};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{Context, Entity, Pixels, Subscription, Task, TestSupportExt as _, Window, div, px};
+
+use crate::runtime::RuntimeCommand;
+use crate::text::{Text, t};
+use crate::ui::model::AppModel;
+use crate::ui::theme::MONO_FONT;
+use crate::ui::widgets::icon_tile::icon_tile;
+use crate::ui::widgets::status_dot::status_dot;
+
+/// The window height for `mode` on a machine with `caps`: Figma's 144 px
+/// file layout, plus the View-only row and the platform note when shown
+/// (274 px with both, as in Figma `13:469`).
+pub fn notifier_height(mode: &Mode, caps: Capabilities) -> Pixels {
+    let mut height = 144.;
+    if *mode == Mode::RemoteControl {
+        if caps.input {
+            height += 62.;
+        }
+        if caps.note.is_some() {
+            height += 68.;
+        }
+    }
+    px(height)
+}
+
+pub struct NotifierWindow {
+    model: Entity<AppModel>,
+    mode: Mode,
+    /// The state this side asked for; only this window changes it.
+    view_only: bool,
+    /// Redraws the session timer once a second.
+    _tick: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl NotifierWindow {
+    pub fn new(
+        model: Entity<AppModel>,
+        mode: Mode,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
+        let subscriptions = vec![cx.observe(&model, |_, _, cx| cx.notify())];
+        NotifierWindow {
+            model,
+            mode,
+            view_only: false,
+            _tick: tick,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn set_view_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.view_only = on;
+        self.model.read(cx).send(RuntimeCommand::SetViewOnly(on));
+        cx.notify();
+    }
+}
+
+impl Render for NotifierWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let theme = cx.theme();
+        // The window outlives its session until `SessionEnded` closes it.
+        let name = model
+            .session()
+            .map(|s| s.peer().name.clone())
+            .unwrap_or_default();
+        let clock = model.session_clock(cx).unwrap_or_default();
+        let caps = model.capabilities();
+        let remote = self.mode == Mode::RemoteControl;
+        let (title, line) = if remote {
+            (Text::RemoteControl, Text::IsControlling)
+        } else {
+            (Text::FileTransfer, Text::IsExchangingFiles)
+        };
+        let note = caps.note.filter(|_| remote).map(|note| {
+            let alert = match note {
+                Limitation::WindowsElevatedWindows => {
+                    Alert::warning("limitation-alert", t(cx, Text::ElevatedWindowsNote))
+                }
+                Limitation::WaylandViewOnly => {
+                    Alert::info("limitation-alert", t(cx, Text::WaylandViewOnlyNote))
+                }
+            };
+            div()
+                .id("limitation")
+                .test_support()
+                .flex_none()
+                .child(alert.small().text_xs())
+        });
+        v_flex()
+            .size_full()
+            .p_4()
+            .gap_3()
+            .bg(theme.popover)
+            .text_color(theme.foreground)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .child(status_dot(theme.success))
+                    .child(div().text_xs().font_medium().child(t(cx, title)))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("timer")
+                            .test_support()
+                            .aria_label(clock.clone())
+                            .text_xs()
+                            .font_family(MONO_FONT)
+                            .text_color(theme.muted_foreground)
+                            .child(clock),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_3()
+                    .child(
+                        icon_tile(IconName::Laptop, px(32.), theme.radius)
+                            .bg(theme.muted)
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().font_medium().truncate().child(name))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .truncate()
+                                    .child(t(cx, line)),
+                            ),
+                    ),
+            )
+            .children(note)
+            // A target that cannot inject is view-only already.
+            .when(remote && caps.input, |this| {
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .text_xs()
+                                .child(div().font_medium().child(t(cx, Text::ViewOnly)))
+                                .child(
+                                    div()
+                                        .text_color(theme.muted_foreground)
+                                        .child(t(cx, Text::StopInputHint)),
+                                ),
+                        )
+                        .child(
+                            Switch::new("view-only")
+                                .checked(self.view_only)
+                                .accessibility_label(t(cx, Text::ViewOnly))
+                                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                    this.set_view_only(*on, cx)
+                                })),
+                        ),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("end-session")
+                    .danger()
+                    .w_full()
+                    .flex_none()
+                    .label(t(cx, Text::EndSession))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.model.update(cx, |m, cx| m.end_session(cx))
+                    })),
+            )
+    }
+}

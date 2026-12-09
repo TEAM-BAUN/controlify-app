@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use controlify_net::msg::{Mode, MonitorInfo, ViewOnlyReason};
 use controlify_platform::jpeg::Bgra;
+use controlify_platform::permissions::{Capabilities, capabilities};
 use gpui_kit::{App, AppContext as _, Context, Entity, RenderImage};
 
 use crate::address::parse_address;
@@ -101,7 +102,8 @@ impl ActiveSession {
         self.view
     }
 
-    /// For the session timers.
+    /// On the executor's clock (`BackgroundExecutor::now`), so tests can
+    /// advance it.
     pub fn started(&self) -> Instant {
         self.started
     }
@@ -190,6 +192,8 @@ pub struct AppModel {
     config: Config,
     /// True when this machine has both permissions remote control needs.
     permissions_granted: fn() -> bool,
+    /// What this machine can do as the controlled side.
+    capabilities: Capabilities,
     /// 8 Crockford characters (shown as `XXXX-XXXX`); `None` when the
     /// identity could not be loaded.
     device_id: Option<String>,
@@ -221,6 +225,7 @@ impl AppModel {
             port,
             config,
             permissions_granted: remote_permissions_granted,
+            capabilities: capabilities(),
             device_id: None,
             receiving: false,
             receiving_since: None,
@@ -248,6 +253,12 @@ impl AppModel {
     /// Replaces the macOS permission check (tests).
     pub fn with_permission_check(mut self, granted: fn() -> bool) -> Self {
         self.permissions_granted = granted;
+        self
+    }
+
+    /// Replaces `permissions::capabilities()` (tests).
+    pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
+        self.capabilities = capabilities;
         self
     }
 
@@ -352,7 +363,7 @@ impl AppModel {
                     initiator,
                     peer,
                     view,
-                    started: Instant::now(),
+                    started: cx.background_executor().now(),
                 });
             }
             RuntimeEvent::SessionEnded { .. } => {
@@ -509,6 +520,22 @@ impl AppModel {
     /// quality, files).
     pub fn send(&self, cmd: RuntimeCommand) {
         self.port.send(cmd);
+    }
+
+    /// What this machine can do as the controlled side.
+    pub fn capabilities(&self) -> Capabilities {
+        self.capabilities
+    }
+
+    /// The running session's length as `HH:MM:SS`.
+    pub fn session_clock(&self, cx: &App) -> Option<String> {
+        let started = self.session.as_ref()?.started;
+        let s = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(started)
+            .as_secs();
+        Some(format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60))
     }
 
     pub fn config(&self) -> &Config {

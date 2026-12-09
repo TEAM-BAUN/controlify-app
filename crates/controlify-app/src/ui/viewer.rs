@@ -306,7 +306,7 @@ impl ViewerHeader {
         let view_only = model.view_only().is_some();
         let unsupported = model.view_only() == Some(&ViewOnlyReason::Unsupported);
         let clipboard = model.clipboard_active();
-        let elapsed = model.session().map(|s| s.started().elapsed());
+        let elapsed = model.session_clock(cx);
         let swap = self.swap;
         let divider = || div().flex_none().w(px(1.)).h_5().bg(theme.border);
         h_flex()
@@ -340,9 +340,7 @@ impl ViewerHeader {
                                 .gap_1()
                                 .text_color(theme.muted_foreground)
                                 .child(Icon::new(IconName::Timer).size_4())
-                                .child(
-                                    div().text_xs().font_family(MONO_FONT).child(clock(elapsed)),
-                                ),
+                                .child(div().text_xs().font_family(MONO_FONT).child(elapsed)),
                         )
                     })
                     .when(view_only, |this| {
@@ -474,10 +472,4 @@ impl Render for ViewerWindow {
             })
             .child(div().flex_1().min_h_0().child(self.surface.clone()))
     }
-}
-
-/// `HH:MM:SS`.
-fn clock(elapsed: Duration) -> String {
-    let s = elapsed.as_secs();
-    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
