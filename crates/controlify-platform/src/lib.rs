@@ -4,6 +4,7 @@
 pub mod frame;
 pub mod geometry;
 pub mod jpeg;
+pub mod keymap;
 pub mod monitor;
 pub mod quality;
 pub mod streamer;
