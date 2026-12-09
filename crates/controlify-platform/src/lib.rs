@@ -4,6 +4,7 @@
 pub mod frame;
 pub mod geometry;
 pub mod jpeg;
+pub mod monitor;
 pub mod quality;
 
 /// Errors from the operating system glue and the frame codec.

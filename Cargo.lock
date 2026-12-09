@@ -364,6 +364,7 @@ dependencies = [
  "controlify-net",
  "jpeg-encoder",
  "thiserror",
+ "windows",
  "xcap",
  "zune-jpeg",
 ]
