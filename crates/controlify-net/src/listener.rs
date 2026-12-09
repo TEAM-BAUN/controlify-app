@@ -59,10 +59,9 @@ pub struct Listener {
 
 impl Listener {
     pub fn start(id: Identity) -> io::Result<(Listener, Receiver<Incoming>)> {
-        let socket = match TcpListener::bind(("0.0.0.0", DEFAULT_PORT)) {
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse => TcpListener::bind(("0.0.0.0", 0))?,
-            other => other?,
-        };
+        // Any error, not only AddrInUse: Windows reports reserved port ranges as access denied.
+        let socket = TcpListener::bind(("0.0.0.0", DEFAULT_PORT))
+            .or_else(|_| TcpListener::bind(("0.0.0.0", 0)))?;
         let port = socket.local_addr()?.port();
         let shared = Arc::new(Shared {
             id,
