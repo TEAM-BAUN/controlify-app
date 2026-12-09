@@ -1,6 +1,8 @@
 //! Platform layer for Controlify: screen capture, JPEG frames, input
 //! injection, clipboard sync, monitors and permission checks.
 
+pub mod geometry;
+
 /// Errors from the operating system glue and the frame codec.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum PlatformError {
