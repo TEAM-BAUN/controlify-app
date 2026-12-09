@@ -4,7 +4,9 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use blake2::{Blake2s256, Digest};
 
 use snow::{Builder, TransportState};
 
@@ -14,6 +16,7 @@ const NOISE_PARAMS: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const MAX_NOISE_MSG: usize = 65_535;
 const TAG_LEN: usize = 16;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const NONCE_LEN: usize = 32;
 
 pub(crate) fn noise_builder() -> Builder<'static> {
     Builder::new(NOISE_PARAMS.parse().expect("valid Noise pattern"))
@@ -37,6 +40,45 @@ fn read_frame(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<usize> {
     stream.read_exact(&mut len)?;
     let len = u16::from_be_bytes(len) as usize;
     stream.read_exact(&mut buf[..len])?;
+    Ok(len)
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "handshake timed out",
+        ));
+    }
+    Ok(left)
+}
+
+/// `read_exact` bounded by an absolute deadline, so a peer trickling bytes
+/// cannot keep the handshake open past `HANDSHAKE_TIMEOUT`.
+fn read_exact_until(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        stream.set_read_timeout(Some(remaining(deadline)?))?;
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn read_frame_until(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+    deadline: Instant,
+) -> io::Result<usize> {
+    let mut len = [0u8; 2];
+    read_exact_until(stream, &mut len, deadline)?;
+    let len = u16::from_be_bytes(len) as usize;
+    read_exact_until(stream, &mut buf[..len], deadline)?;
     Ok(len)
 }
 
@@ -127,9 +169,17 @@ pub fn handshake_responder(stream: TcpStream, id: &Identity) -> io::Result<Secur
     handshake(stream, id, false)
 }
 
+fn invalid(msg: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+/// Noise XX plus a commit-reveal of an initiator nonce:
+/// msg1 carries BLAKE2s(nonce), msg3 (encrypted) carries the nonce, and the
+/// SAS is derived from the handshake hash and the nonce. The responder fixes
+/// its keys before it learns the nonce, so it cannot grind keys until the
+/// 6-digit code matches another session's code.
 fn handshake(mut stream: TcpStream, id: &Identity, initiator: bool) -> io::Result<SecureChannel> {
-    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     stream.set_nodelay(true)?;
     let private = id.private_bytes();
     let builder = noise_builder()
@@ -144,25 +194,58 @@ fn handshake(mut stream: TcpStream, id: &Identity, initiator: bool) -> io::Resul
 
     let mut buf = vec![0u8; MAX_NOISE_MSG];
     let mut msg = vec![0u8; MAX_NOISE_MSG];
+    let mut send = |hs: &mut snow::HandshakeState, payload: &[u8], stream: &mut TcpStream| {
+        let n = hs.write_message(payload, &mut msg).map_err(noise_err)?;
+        stream.set_write_timeout(Some(remaining(deadline)?))?;
+        write_frame(stream, &msg[..n])
+    };
+    let mut recv = |hs: &mut snow::HandshakeState, stream: &mut TcpStream| -> io::Result<Vec<u8>> {
+        let len = read_frame_until(stream, &mut buf, deadline)?;
+        let mut payload = vec![0u8; MAX_NOISE_MSG];
+        let n = hs
+            .read_message(&buf[..len], &mut payload)
+            .map_err(noise_err)?;
+        payload.truncate(n);
+        Ok(payload)
+    };
+
     // XX: -> e ; <- e, ee, s, es ; -> s, se
-    let mut my_turn = initiator;
-    while !hs.is_handshake_finished() {
-        if my_turn {
-            let n = hs.write_message(&[], &mut msg).map_err(noise_err)?;
-            write_frame(&mut stream, &msg[..n])?;
-        } else {
-            let len = read_frame(&mut stream, &mut buf)?;
-            hs.read_message(&buf[..len], &mut msg).map_err(noise_err)?;
+    let nonce: Vec<u8> = if initiator {
+        let nonce = noise_builder()
+            .generate_keypair()
+            .map_err(noise_err)?
+            .private;
+        send(&mut hs, &Blake2s256::digest(&nonce), &mut stream)?;
+        if !recv(&mut hs, &mut stream)?.is_empty() {
+            return Err(invalid("unexpected payload in handshake message 2"));
         }
-        my_turn = !my_turn;
+        send(&mut hs, &nonce, &mut stream)?;
+        nonce
+    } else {
+        let commitment = recv(&mut hs, &mut stream)?;
+        if commitment.len() != 32 {
+            return Err(invalid("missing nonce commitment"));
+        }
+        send(&mut hs, &[], &mut stream)?;
+        let nonce = recv(&mut hs, &mut stream)?;
+        if nonce.len() != NONCE_LEN || Blake2s256::digest(&nonce).as_slice() != commitment {
+            return Err(invalid("nonce does not match commitment"));
+        }
+        nonce
+    };
+    if !hs.is_handshake_finished() {
+        return Err(invalid("handshake incomplete"));
     }
 
     let remote_public: [u8; 32] = hs
         .get_remote_static()
         .and_then(|k| k.try_into().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing remote static key"))?;
-    let hash = hs.get_handshake_hash();
-    let code = u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]) % 1_000_000;
+        .ok_or_else(|| invalid("missing remote static key"))?;
+    let mut sas_input = Blake2s256::new();
+    sas_input.update(hs.get_handshake_hash());
+    sas_input.update(&nonce);
+    let digest = sas_input.finalize();
+    let code = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
     let sas = format!("{code:06}");
     let transport = hs.into_transport_mode().map_err(noise_err)?;
 

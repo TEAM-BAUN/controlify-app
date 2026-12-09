@@ -83,3 +83,87 @@ fn device_id_is_10_hex() {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
     );
 }
+
+use blake2::{Blake2s256, Digest};
+
+/// Drives a raw Noise XX initiator so tests can send hostile payloads.
+fn raw_initiator(addr: std::net::SocketAddr, msg1_payload: &[u8], msg3_payload: &[u8]) {
+    let mut s = TcpStream::connect(addr).unwrap();
+    let id = Identity::generate();
+    let key = id.private_bytes();
+    let mut hs = snow::Builder::new("Noise_XX_25519_ChaChaPoly_BLAKE2s".parse().unwrap())
+        .local_private_key(&key)
+        .unwrap()
+        .build_initiator()
+        .unwrap();
+    let mut buf = vec![0u8; 65_535];
+    let mut out = vec![0u8; 65_535];
+    let send = |s: &mut TcpStream, data: &[u8]| {
+        let mut f = (data.len() as u16).to_be_bytes().to_vec();
+        f.extend_from_slice(data);
+        let _ = s.write_all(&f);
+    };
+    let n = hs.write_message(msg1_payload, &mut out).unwrap();
+    send(&mut s, &out[..n]);
+    let mut len = [0u8; 2];
+    use std::io::Read;
+    if s.read_exact(&mut len).is_err() {
+        return;
+    }
+    let len = u16::from_be_bytes(len) as usize;
+    s.read_exact(&mut buf[..len]).unwrap();
+    hs.read_message(&buf[..len], &mut out).unwrap();
+    let n = hs.write_message(msg3_payload, &mut out).unwrap();
+    send(&mut s, &out[..n]);
+    thread::sleep(Duration::from_millis(200));
+}
+
+fn responder_result(msg1: Vec<u8>, msg3: Vec<u8>) -> std::io::Result<SecureChannel> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = thread::spawn(move || raw_initiator(addr, &msg1, &msg3));
+    let (s, _) = listener.accept().unwrap();
+    let result = handshake_responder(s, &Identity::generate());
+    client.join().unwrap();
+    result
+}
+
+#[test]
+fn tampered_reveal_rejected() {
+    let committed = [1u8; 32];
+    let commitment = Blake2s256::digest(committed).to_vec();
+    assert!(responder_result(commitment, vec![2u8; 32]).is_err());
+}
+
+#[test]
+fn missing_commitment_rejected() {
+    assert!(responder_result(vec![], vec![]).is_err());
+}
+
+#[test]
+fn honest_raw_initiator_accepted() {
+    let nonce = [9u8; 32];
+    let commitment = Blake2s256::digest(nonce).to_vec();
+    assert!(responder_result(commitment, nonce.to_vec()).is_ok());
+}
+
+#[test]
+fn slow_trickle_times_out() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let mut raw = TcpStream::connect(addr).unwrap();
+        // Announce a 32-byte message, then dribble one byte per second.
+        let _ = raw.write_all(&[0, 32]);
+        for _ in 0..30 {
+            thread::sleep(Duration::from_secs(1));
+            if raw.write_all(&[0]).is_err() {
+                break;
+            }
+        }
+    });
+    let (s, _) = listener.accept().unwrap();
+    let started = Instant::now();
+    assert!(handshake_responder(s, &Identity::generate()).is_err());
+    assert!(started.elapsed() < Duration::from_millis(10_500));
+}
