@@ -285,3 +285,23 @@ fn cancel_while_peer_stalled_returns_quickly() {
         cancelled_at.elapsed()
     );
 }
+
+#[test]
+fn late_collision_gets_numbered_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    sink.handle(&offer(1, "report.txt", 5));
+    sink.handle(&data(1, b"hello"));
+    // Another program creates the reserved name before the transfer ends.
+    fs::write(dir.path().join("report.txt"), b"theirs").unwrap();
+    let expected = dir.path().join("report-1.txt");
+    assert_eq!(
+        sink.handle(&Msg::FileEnd { id: 1 }),
+        Some(FileEvent::Saved {
+            id: 1,
+            path: expected.clone()
+        })
+    );
+    assert_eq!(fs::read(&expected).unwrap(), b"hello");
+    assert_eq!(fs::read(dir.path().join("report.txt")).unwrap(), b"theirs");
+}

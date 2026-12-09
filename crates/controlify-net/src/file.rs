@@ -89,6 +89,8 @@ pub enum FileEvent {
 
 struct Incoming {
     file: File,
+    /// Cleaned offered name, before numbering.
+    name: String,
     part: PathBuf,
     target: PathBuf,
     size: u64,
@@ -194,7 +196,8 @@ impl FileSink {
         if self.active.len() >= MAX_ACTIVE {
             return FileEvent::Cancelled { id };
         }
-        let Some((file, part, target)) = self.reserve(&clean_name(name)) else {
+        let clean = clean_name(name);
+        let Some((file, part, target)) = self.reserve(&clean) else {
             return FileEvent::Cancelled { id };
         };
         let name = target
@@ -205,6 +208,7 @@ impl FileSink {
             id,
             Incoming {
                 file,
+                name: clean,
                 part,
                 target,
                 size,
@@ -231,6 +235,14 @@ impl FileSink {
         None
     }
 
+    /// First `name`, `name-1`, … that does not exist and is not reserved by another transfer.
+    fn free_target(&self, name: &str) -> Option<PathBuf> {
+        let taken: HashSet<&PathBuf> = self.active.values().map(|t| &t.target).collect();
+        (0..10_000)
+            .map(|n| self.dir.join(numbered(name, n)))
+            .find(|p| !taken.contains(p) && !p.exists())
+    }
+
     fn data(&mut self, id: u32, bytes: &[u8]) -> Option<FileEvent> {
         let t = self.active.get_mut(&id)?;
         let received = t.received + bytes.len() as u64;
@@ -246,9 +258,17 @@ impl FileSink {
         let t = self.active.remove(&id)?;
         let complete = t.received == t.size && t.file.sync_all().is_ok();
         drop(t.file);
-        // Re-check: the target name may have appeared since the offer.
-        if complete && !t.target.exists() && fs::rename(&t.part, &t.target).is_ok() {
-            return Some(FileEvent::Saved { id, path: t.target });
+        // The reserved name may have appeared since the offer; take the next free one.
+        let target = if t.target.exists() {
+            self.free_target(&t.name)
+        } else {
+            Some(t.target)
+        };
+        if complete
+            && let Some(target) = target
+            && fs::rename(&t.part, &target).is_ok()
+        {
+            return Some(FileEvent::Saved { id, path: target });
         }
         let _ = fs::remove_file(&t.part);
         Some(FileEvent::Cancelled { id })
