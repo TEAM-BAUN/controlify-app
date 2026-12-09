@@ -4,7 +4,7 @@
 
 use controlify_platform::permissions::{Pane, open_settings};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, TestSupportExt as _, div, px};
@@ -43,6 +43,7 @@ pub fn permission_row(pane: Pane, granted: bool, cx: &App) -> impl IntoElement {
             .into_any_element()
     } else {
         Button::new(format!("open-{key}"))
+            .secondary()
             .label(t(cx, Text::OpenSettings))
             .on_click(move |_, _, _| {
                 if let Err(err) = open_settings(pane) {

@@ -6,7 +6,7 @@
 //! gpui-component's own locale (no Turkish) on every render.
 
 use controlify_net::msg::Quality;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{self, Input, InputEvent, InputState};
 use gpui_kit::component::link::Link;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
@@ -192,6 +192,7 @@ impl SettingsWindow {
             )
             .child(
                 Button::new("check-now")
+                    .secondary()
                     .label(t(cx, Text::CheckNow))
                     .loading(model.update_checking())
                     .on_click(move |_, _, cx| {
@@ -330,6 +331,7 @@ impl Render for SettingsWindow {
                 Text::Permissions,
                 Some(Text::PermissionsSettingsHint),
                 Button::new("open-guide")
+                    .secondary()
                     .label(t(cx, Text::OpenGuide))
                     .on_click(move |_, _, cx| {
                         WindowManager::execute(vec![WindowIntent::OpenPermissions], &handle, cx)

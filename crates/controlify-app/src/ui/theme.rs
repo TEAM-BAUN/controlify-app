@@ -2,8 +2,12 @@
 //! (file `B1juldZJM4jXJ88aiP0byl`, Foundations page). This is the token
 //! definition, so it is the one place raw colors are allowed.
 
-use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, px, rgb, rgba};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
+use gpui_kit::{App, Global, Hsla, Styled as _, px, rgb, rgba};
+
+/// Figma's disabled button: the whole button at 45% opacity.
+const DISABLED_OPACITY: f32 = 0.45;
 
 /// Bundled by [`super::assets::load_fonts`]; used for IDs, addresses and the
 /// verification code so they look the same on both machines.
@@ -25,6 +29,18 @@ impl AppColors {
     pub fn viewer_background(&self) -> Hsla {
         self.viewer_background
     }
+}
+
+/// Gives a disabled primary button Figma's look (blue at 45%, Button 5:82)
+/// instead of gpui-kit's faint tint with grey text. `Button` replays the
+/// caller's style inside its disabled state, so call this only while it is
+/// disabled.
+pub fn dim_disabled_primary(button: Button, cx: &App) -> Button {
+    let theme = cx.theme();
+    button
+        .bg(theme.button_primary)
+        .text_color(theme.button_primary_foreground)
+        .opacity(DISABLED_OPACITY)
 }
 
 /// Switches to dark mode, then applies the Figma colors, radius and mono font.
@@ -66,6 +82,28 @@ pub fn apply(cx: &mut App) {
         c.switch = rgb(0x353b46).into();
         c.switch_thumb = rgb(0xffffff).into();
         c.progress_bar = rgb(0x3d6fe0).into();
+        // Buttons read their own fields, not `primary`/`secondary`/`danger`
+        // (Figma Button 5:82). Figma has no pressed state: active is a step
+        // darker than rest; danger hover is Figma's 90% opacity over the
+        // background.
+        c.button_primary = c.primary;
+        c.button_primary_hover = c.primary_hover;
+        c.button_primary_active = c.primary_active;
+        c.button_primary_foreground = c.primary_foreground;
+        c.button_secondary = c.secondary;
+        c.button_secondary_hover = c.secondary_hover;
+        c.button_secondary_active = rgb(0x1d2026).into();
+        c.button_secondary_foreground = c.secondary_foreground;
+        c.button_danger = c.danger;
+        c.button_danger_hover = rgb(0xbc3b3b).into();
+        c.button_danger_active = rgb(0xb03636).into();
+        c.button_danger_foreground = c.danger_foreground;
+        // Mode switch (Figma 6:112): muted track, muted unselected label.
+        // gpui-kit paints the selected segment with `background`, darker than
+        // Figma's `secondary_hover`; no token reaches it.
+        c.tab_bar_segmented = c.muted;
+        c.tab_foreground = c.muted_foreground;
+        c.tab_active_foreground = c.foreground;
         t.radius = px(6.);
         t.mono_font_family = MONO_FONT.into();
     });

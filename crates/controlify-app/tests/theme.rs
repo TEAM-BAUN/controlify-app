@@ -24,6 +24,12 @@ fn theme_applies_figma_tokens(cx: &mut TestAppContext) {
         assert_eq!(hex(t.primary), 0x3d6fe0ff);
         assert_eq!(hex(t.danger), 0xcf3f3fff);
         assert_eq!(hex(t.overlay), 0x0000008c);
+        // Buttons read their own fields (Figma Button 5:82).
+        assert_eq!(hex(t.button_primary), 0x3d6fe0ff);
+        assert_eq!(hex(t.button_primary_foreground), 0xffffffff);
+        assert_eq!(hex(t.button_secondary), 0x23272eff);
+        assert_eq!(hex(t.button_danger), 0xcf3f3fff);
+        assert_eq!(hex(t.button_danger_foreground), 0xffffffff);
         assert_eq!(hex(t.switch), 0x353b46ff);
         assert_eq!(hex(AppColors::get(cx).viewer_background()), 0x090a0cff);
         assert_eq!(t.radius, px(6.));

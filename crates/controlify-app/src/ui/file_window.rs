@@ -191,6 +191,7 @@ impl FileWindow {
             )
             .child(
                 Button::new("choose-files")
+                    .secondary()
                     .label(t(cx, Text::ChooseFiles))
                     .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))),
             );

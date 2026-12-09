@@ -13,6 +13,7 @@ use gpui_kit::{App, Context, Entity, Subscription, Task, Window, div, px};
 
 use crate::text::{Text, t};
 use crate::ui::model::AppModel;
+use crate::ui::theme::dim_disabled_primary;
 use crate::ui::widgets::permission_row::permission_row;
 
 const PANES: [Pane; 2] = [Pane::ScreenRecording, Pane::Accessibility];
@@ -142,6 +143,7 @@ impl Render for PermissionsWindow {
                             .primary()
                             .label(t(cx, Text::Continue))
                             .disabled(!all)
+                            .when(!all, |b| dim_disabled_primary(b, cx))
                             .on_click(|_, window, _| window.remove_window()),
                     ),
             )
