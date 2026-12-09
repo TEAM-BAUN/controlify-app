@@ -1,40 +1,40 @@
 # Controlify
 
-Aynı ağdaki bilgisayarlar arasında **sunucusuz (P2P)** uzaktan ekran paylaşımı,
-kontrol ve dosya transferi uygulaması. PySide6 (Qt 6) + stdlib soketleri.
+**Serverless (P2P)** remote screen sharing, control and file transfer
+between computers on the same network. PySide6 (Qt 6) + stdlib sockets.
 
-## İndirme
+## Download
 
-Hazır binary'ler (Windows / macOS / Linux) [Releases](../../releases)
-sayfasından indirilebilir. Kaynak koddan çalıştırmak için aşağıya bakın.
+Ready-made binaries (Windows / macOS / Linux) can be downloaded from the
+[Releases](../../releases) page. To run from source, see below.
 
-## Nasıl çalışır?
+## How does it work?
 
-- Her istemci açılışta LAN'a UDP broadcast ile kendini duyurur; "Aktif
-  Bilgisayarlarım" listesi bu duyurulardan beslenir. Sunucu, kayıt, internet
-  bağlantısı gerekmez.
-- Bağlantı kurulunca iki istemci arasında doğrudan TCP oturumu açılır: ekran
-  görüntüleri (JPEG), mouse olayları ve dosya parçaları bu tek bağlantı
-  üzerinden length-prefixed binary protokolle akar.
+- On startup, each client announces itself to the LAN with a UDP broadcast;
+  the "Aktif Bilgisayarlarım" list is fed by these announcements. No server,
+  registration or internet connection is needed.
+- Once connected, a direct TCP session opens between the two clients: screen
+  images (JPEG), mouse events and file chunks flow over this single
+  connection with a length-prefixed binary protocol.
 
-## Gereksinimler
+## Requirements
 
-- [uv](https://docs.astral.sh/uv/) (bağımlılıkları ve Python sürümünü otomatik yönetir)
+- [uv](https://docs.astral.sh/uv/) (manages the dependencies and the Python version automatically)
 
-## Kullanımı
+## Usage
 
 ```bash
 uv run app.py
 ```
 
-İlk çalıştırmada uv gerekli Python sürümünü ve tüm bağımlılıkları (PySide6,
-mss, pynput) otomatik kurar.
+On the first run, uv automatically installs the required Python version and
+all dependencies (PySide6, mss, pynput).
 
-Aynı LAN'daki iki bilgisayarda uygulamayı açın; ID'ler listede belirir,
-çift tıklayıp "Bağlan" ile oturum başlatın.
+Open the app on two computers on the same LAN; the IDs appear in the list.
+Double-click and start a session with "Bağlan".
 
-> macOS'ta ekran kaydı ve mouse kontrolü için Sistem Ayarları'ndan
-> "Ekran Kaydı" ve "Erişilebilirlik" izinleri gerekir.
+> On macOS, screen recording and mouse control need the "Screen Recording"
+> and "Accessibility" permissions in System Settings.
 
 ## Test
 
@@ -42,22 +42,22 @@ Aynı LAN'daki iki bilgisayarda uygulamayı açın; ID'ler listede belirir,
 uv run python tests/test_network.py
 ```
 
-## Binary derleme
+## Building a binary
 
 ```bash
 uv run pyinstaller controlify.spec
 ```
 
-Çıktı `dist/` altına düşer. `v*` etiketi push'lanınca GitHub Actions üç
-platform için binary derleyip Release'e ekler.
+The output goes under `dist/`. When a `v*` tag is pushed, GitHub Actions
+builds binaries for three platforms and adds them to the Release.
 
-## Notlar
+## Notes
 
-- Keşif UDP 54545 portunu kullanır; oturum portu işletim sisteminden dinamik alınır.
-- Bağlantılar şifresiz ve kimlik doğrulamasızdır — yalnızca güvendiğiniz
-  yerel ağlarda kullanın.
+- Discovery uses UDP port 54545; the session port is taken dynamically from the operating system.
+- Connections are unencrypted and unauthenticated. Use them only on local
+  networks you trust.
 
-## Geliştirenler
+## Developers
 
 - Ahmet Yusuf Başaran
 - Yusufcan Günay

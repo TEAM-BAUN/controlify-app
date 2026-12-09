@@ -148,3 +148,9 @@ cython_debug/
 # AI Related
 .claude/
 CLAUDE.md
+# Yerel tasarim/plan dokumanlari (git disi, kullanici karari 2026-12-09)
+docs/
+AGENTS.md
+
+# Rust
+/target
