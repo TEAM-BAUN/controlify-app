@@ -192,3 +192,42 @@ fn unknown_key_ignored() {
     );
     assert_eq!(rec.take(), vec![]);
 }
+
+#[test]
+#[ignore = "moves the real cursor; needs Accessibility"]
+fn moves_cursor_to_monitor_center() {
+    use controlify_platform::input::InputThread;
+    use controlify_platform::monitor::list;
+    use enigo::Mouse;
+    let monitors = list().unwrap();
+    let primary = monitors.iter().find(|m| m.primary).unwrap().clone();
+    let input = InputThread::start(monitors).unwrap();
+    input.send(Msg::MouseMove {
+        monitor: primary.id,
+        x: 0.5,
+        y: 0.5,
+    });
+    input.stop();
+    let (x, y) = enigo::Enigo::new(&enigo::Settings::default())
+        .unwrap()
+        .location()
+        .unwrap();
+    let r = primary.input_rect;
+    let (cx, cy) = (r.x + r.width as i32 / 2, r.y + r.height as i32 / 2);
+    assert!(
+        (x - cx).abs() <= 2 && (y - cy).abs() <= 2,
+        "({x},{y}) vs ({cx},{cy})"
+    );
+}
+
+#[test]
+#[ignore = "presses Shift on the real keyboard; needs Accessibility"]
+fn stop_releases_shift() {
+    use controlify_platform::input::InputThread;
+    let input = InputThread::start(vec![monitor7()]).unwrap();
+    input.send(Msg::Key {
+        hid_usage: SHIFT,
+        down: true,
+    });
+    input.stop();
+}
