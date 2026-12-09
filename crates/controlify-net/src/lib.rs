@@ -5,3 +5,4 @@ pub mod chunk;
 pub mod identity;
 pub mod msg;
 pub mod secure;
+pub mod session;

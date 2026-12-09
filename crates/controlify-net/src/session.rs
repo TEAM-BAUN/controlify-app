@@ -1,0 +1,214 @@
+//! One encrypted peer session: a prioritized writer thread and a reader thread.
+//!
+//! Outgoing messages are split into chunks per [`Stream`]. After every chunk
+//! the writer returns to the highest-priority stream with data, so input is
+//! never stuck behind a large frame or file. The frame stream keeps at most
+//! one waiting frame: a newer frame replaces it ("latest frame wins").
+
+use std::collections::VecDeque;
+use std::io;
+use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use crate::chunk::{Reassembler, split, stream_limit};
+use crate::identity::Identity;
+use crate::msg::{Msg, Stream};
+use crate::secure::{SecureChannel, SecureReader, SecureWriter, handshake_initiator};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_CLIPBOARD: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionEvent {
+    Msg(Msg),
+    Closed { by_peer: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SendError {
+    #[error("session is closed")]
+    Closed,
+    #[error("message exceeds its size limit")]
+    TooLarge,
+}
+
+/// A queued message, already split into chunks; `started` once its first chunk is sent.
+struct Pending {
+    chunks: VecDeque<Vec<u8>>,
+    started: bool,
+    /// The writer closes the socket right after the last chunk of `Bye`.
+    bye: bool,
+}
+
+#[derive(Default)]
+struct Queues {
+    streams: [VecDeque<Pending>; 4],
+    closed: bool,
+}
+
+struct Inner {
+    queues: Mutex<Queues>,
+    wake: Condvar,
+    closing_locally: AtomicBool,
+    socket: TcpStream,
+    sas: String,
+    remote_public: [u8; 32],
+}
+
+impl Inner {
+    fn shut(&self) {
+        self.queues.lock().expect("queues lock").closed = true;
+        self.wake.notify_all();
+        let _ = self.socket.shutdown(Shutdown::Both);
+    }
+}
+
+#[derive(Clone)]
+pub struct Session {
+    inner: Arc<Inner>,
+}
+
+impl Session {
+    pub fn connect(
+        addr: SocketAddr,
+        id: &Identity,
+    ) -> io::Result<(Session, Receiver<SessionEvent>)> {
+        let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
+        Ok(Session::from_channel(handshake_initiator(stream, id)?))
+    }
+
+    pub fn from_channel(ch: SecureChannel) -> (Session, Receiver<SessionEvent>) {
+        let socket = ch.try_clone_stream().expect("clone TCP stream");
+        let inner = Arc::new(Inner {
+            queues: Mutex::default(),
+            wake: Condvar::new(),
+            closing_locally: AtomicBool::new(false),
+            socket,
+            sas: ch.sas(),
+            remote_public: ch.remote_public(),
+        });
+        let (reader, writer) = ch.into_split();
+        let (events, rx) = mpsc::channel();
+        let w = inner.clone();
+        thread::spawn(move || write_loop(&w, writer));
+        let r = inner.clone();
+        thread::spawn(move || read_loop(&r, reader, events));
+        (Session { inner }, rx)
+    }
+
+    pub fn send(&self, msg: Msg) -> Result<(), SendError> {
+        if let Msg::Clipboard { text } = &msg
+            && text.len() > MAX_CLIPBOARD
+        {
+            return Err(SendError::TooLarge);
+        }
+        let stream = msg.stream();
+        let encoded = msg.encode();
+        if encoded.len() > stream_limit(stream) {
+            return Err(SendError::TooLarge);
+        }
+        let pending = Pending {
+            chunks: split(stream, &encoded).into(),
+            started: false,
+            bye: msg == Msg::Bye,
+        };
+
+        let mut q = self.inner.queues.lock().expect("queues lock");
+        if q.closed {
+            return Err(SendError::Closed);
+        }
+        let queue = &mut q.streams[stream as usize];
+        if stream == Stream::Frame {
+            // Keep a frame already on the wire; drop any frame still waiting.
+            queue.retain(|p| p.started);
+        }
+        queue.push_back(pending);
+        drop(q);
+        self.inner.wake.notify_all();
+        Ok(())
+    }
+
+    pub fn sas(&self) -> String {
+        self.inner.sas.clone()
+    }
+
+    pub fn remote_public(&self) -> [u8; 32] {
+        self.inner.remote_public
+    }
+
+    /// Sends `Bye`, then closes the socket. Emits `Closed { by_peer: false }` locally.
+    pub fn close(&self) {
+        // Set before queueing Bye: the reader may see the socket close as soon as Bye is out.
+        self.inner.closing_locally.store(true, Ordering::SeqCst);
+        let _ = self.send(Msg::Bye);
+    }
+}
+
+fn write_loop(inner: &Inner, mut writer: SecureWriter) {
+    loop {
+        let (chunk, bye_sent) = {
+            let mut q = inner.queues.lock().expect("queues lock");
+            loop {
+                if q.closed {
+                    return;
+                }
+                if q.streams.iter().any(|s| !s.is_empty()) {
+                    break;
+                }
+                q = inner.wake.wait(q).expect("queues lock");
+            }
+            let queue = q
+                .streams
+                .iter_mut()
+                .find(|s| !s.is_empty())
+                .expect("a non-empty stream");
+            let front = queue.front_mut().expect("non-empty queue");
+            front.started = true;
+            let chunk = front
+                .chunks
+                .pop_front()
+                .expect("pending message has chunks");
+            let bye_sent = front.chunks.is_empty() && front.bye;
+            if front.chunks.is_empty() {
+                queue.pop_front();
+            }
+            (chunk, bye_sent)
+        };
+        if writer.send(&chunk).is_err() {
+            inner.shut();
+            return;
+        }
+        if bye_sent {
+            inner.shut();
+            return;
+        }
+    }
+}
+
+fn read_loop(inner: &Inner, mut reader: SecureReader, events: Sender<SessionEvent>) {
+    let mut reassembler = Reassembler::new();
+    while let Ok(chunk) = reader.recv() {
+        let msg = match reassembler.push(&chunk) {
+            Ok(Some((_, bytes))) => match Msg::decode(&bytes) {
+                Ok(msg) => msg,
+                Err(_) => break,
+            },
+            Ok(None) => continue,
+            Err(_) => break,
+        };
+        if msg == Msg::Bye {
+            break;
+        }
+        if events.send(SessionEvent::Msg(msg)).is_err() {
+            // Nobody listens any more; keep draining until the socket closes.
+            continue;
+        }
+    }
+    inner.shut();
+    let by_peer = !inner.closing_locally.load(Ordering::SeqCst);
+    let _ = events.send(SessionEvent::Closed { by_peer });
+}

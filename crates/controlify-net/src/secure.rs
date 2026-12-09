@@ -175,3 +175,10 @@ fn handshake(mut stream: TcpStream, id: &Identity, initiator: bool) -> io::Resul
         sas,
     })
 }
+
+impl SecureChannel {
+    /// Extra handle to the socket, used to shut it down from another thread.
+    pub(crate) fn try_clone_stream(&self) -> io::Result<TcpStream> {
+        self.stream.try_clone()
+    }
+}
