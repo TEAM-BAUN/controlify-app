@@ -181,6 +181,9 @@ fn saved_row_has_reveal_button(cx: &mut TestAppContext) {
     cx.update_window(o.window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("reveal-1").is_none());
+        // Both done states carry the check.
+        assert!(window.find("done-1").visible());
+        assert!(window.find("done-2").visible());
         assert_eq!(window.find("status-1").label(), Some("Sent · 3 B"));
         window.click("reveal-2", cx);
     })
@@ -275,4 +278,33 @@ fn chosen_files_are_sent(cx: &mut TestAppContext) {
     cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
     cx.run_until_parked();
     assert_eq!(o.port.sent(), vec![RuntimeCommand::SendFiles(vec![file])]);
+}
+
+#[gpui_kit::test]
+fn received_count_counts_saved_files(cx: &mut TestAppContext) {
+    let o = open(cx);
+    apply(&o, queued(2, 3, false), cx);
+    apply(
+        &o,
+        FileUpdate::Saved {
+            id: 2,
+            path: PathBuf::from("/tmp/Downloads/file-2.bin"),
+        },
+        cx,
+    );
+    apply(&o, queued(4, 3, false), cx);
+    apply(
+        &o,
+        FileUpdate::Failed {
+            id: 4,
+            error: "disk full".into(),
+        },
+        cx,
+    );
+    apply(&o, queued(6, 3, false), cx);
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("received-count").label(), Some("1 file"));
+    })
+    .unwrap();
 }

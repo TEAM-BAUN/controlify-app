@@ -201,6 +201,7 @@ impl FileWindow {
             .h_full()
             .gap_3()
             .child(section_header(
+                "send-count",
                 fill(t(cx, Text::SendTo), &[("name", name)]),
                 count,
                 cx,
@@ -217,7 +218,12 @@ impl FileWindow {
     ) -> impl IntoElement {
         let model = self.model.read(cx);
         let rows: Vec<&FileRow> = model.files().iter().filter(|f| !f.outgoing()).collect();
-        let count = match rows.len() {
+        // Only files that arrived; active, failed and cancelled ones do not count.
+        let saved = rows
+            .iter()
+            .filter(|f| matches!(f.state(), FileState::Saved(_)))
+            .count();
+        let count = match saved {
             0 => None,
             1 => Some(t(cx, Text::OneFile).to_owned()),
             n => Some(fill(t(cx, Text::FileCount), &[("n", &n.to_string())])),
@@ -233,6 +239,7 @@ impl FileWindow {
             .h_full()
             .gap_3()
             .child(section_header(
+                "received-count",
                 fill(t(cx, Text::ReceivedFrom), &[("name", name)]),
                 count,
                 cx,
@@ -281,13 +288,21 @@ impl Render for FileWindow {
     }
 }
 
-fn section_header(title: String, count: Option<String>, cx: &App) -> impl IntoElement {
+fn section_header(
+    count_id: &'static str,
+    title: String,
+    count: Option<String>,
+    cx: &App,
+) -> impl IntoElement {
     h_flex()
         .flex_none()
         .gap_2()
         .child(div().text_sm().font_semibold().truncate().child(title))
         .children(count.map(|count| {
             div()
+                .id(count_id)
+                .test_support()
+                .aria_label(count.clone())
                 .flex_none()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
@@ -342,6 +357,19 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
+/// The check of a sent or saved file.
+fn done_check(id: u32, cx: &App) -> impl IntoElement {
+    div()
+        .id(ElementId::Name(format!("done-{id}").into()))
+        .test_support()
+        .flex_none()
+        .child(
+            Icon::new(IconName::CircleCheck)
+                .size_4()
+                .text_color(cx.theme().success),
+        )
+}
+
 fn file_row(row: &FileRow, now: Instant, model: &Entity<AppModel>, cx: &App) -> ListItem {
     let theme = cx.theme();
     let id = row.id();
@@ -390,21 +418,23 @@ fn file_row(row: &FileRow, now: Instant, model: &Entity<AppModel>, cx: &App) -> 
                     .into_any_element(),
             )
         }
-        FileState::Sent => Some(
-            Icon::new(IconName::CircleCheck)
-                .size_4()
-                .text_color(theme.success)
-                .into_any_element(),
-        ),
+        FileState::Sent => Some(done_check(id, cx).into_any_element()),
         FileState::Saved(path) => {
             let model = model.clone();
             let path = path.clone();
             Some(
-                Button::new(ElementId::Name(format!("reveal-{id}").into()))
-                    .ghost()
-                    .icon(IconName::FolderOpen)
-                    .label(t(cx, Text::ShowInFolder))
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.reveal(&path, cx)))
+                h_flex()
+                    .gap_2()
+                    .child(done_check(id, cx))
+                    .child(
+                        Button::new(ElementId::Name(format!("reveal-{id}").into()))
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .label(t(cx, Text::ShowInFolder))
+                            .on_click(move |_, _, cx| {
+                                model.update(cx, |m, cx| m.reveal(&path, cx))
+                            }),
+                    )
                     .into_any_element(),
             )
         }
