@@ -46,6 +46,11 @@ impl Visibility {
         self.until.is_some()
     }
 
+    /// When `tick` will next turn receiving off; `None` while off or in a session.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.until.filter(|_| !self.in_session)
+    }
+
     /// True when this call turned receiving off. An expiry during a session
     /// waits for `session_ended`.
     pub fn tick(&mut self, now: Instant) -> bool {

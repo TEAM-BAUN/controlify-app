@@ -1,0 +1,417 @@
+//! Request/answer flow: connection states and their transitions.
+
+use std::mem;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::thread;
+use std::time::Instant;
+
+use controlify_net::identity::device_id;
+use controlify_net::listener::Incoming;
+use controlify_net::msg::{Mode, Msg, RejectReason};
+use controlify_net::session::{Session, SessionEvent};
+
+use super::{Coordinator, Failure, Input, Requester, RuntimeEvent, Target};
+use crate::address::parse_address;
+use crate::sanitize::{display_name, os_name};
+
+pub(super) enum State {
+    Idle,
+    /// Requester: connecting (`session` is `None`) or waiting for the answer.
+    Outgoing {
+        generation: u64,
+        name: String,
+        addr: String,
+        mode: Mode,
+        session: Option<Session>,
+        answer_by: Option<Instant>,
+    },
+    /// Target: handshake done, waiting for the `Request`.
+    IncomingPending {
+        generation: u64,
+        session: Session,
+        id: String,
+        ip: IpAddr,
+        request_by: Instant,
+    },
+    /// Target: the user is asked.
+    IncomingDialog {
+        generation: u64,
+        session: Session,
+        from: Requester,
+        ip: IpAddr,
+        mode: Mode,
+    },
+    Active {
+        generation: u64,
+        session: Session,
+    },
+}
+
+impl State {
+    pub(super) fn generation(&self) -> Option<u64> {
+        match self {
+            State::Idle => None,
+            State::Outgoing { generation, .. }
+            | State::IncomingPending { generation, .. }
+            | State::IncomingDialog { generation, .. }
+            | State::Active { generation, .. } => Some(*generation),
+        }
+    }
+
+    pub(super) fn session(&self) -> Option<&Session> {
+        match self {
+            State::Idle => None,
+            State::Outgoing { session, .. } => session.as_ref(),
+            State::IncomingPending { session, .. }
+            | State::IncomingDialog { session, .. }
+            | State::Active { session, .. } => Some(session),
+        }
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        match self {
+            State::Outgoing { answer_by, .. } => *answer_by,
+            State::IncomingPending { request_by, .. } => Some(*request_by),
+            _ => None,
+        }
+    }
+}
+
+fn reply(session: &Session, reason: Option<RejectReason>) {
+    let _ = session.send(Msg::Answer {
+        accepted: reason.is_none(),
+        reason,
+        os: std::env::consts::OS.into(),
+    });
+}
+
+impl Coordinator {
+    fn next_generation(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    pub(super) fn connect(&mut self, target: Target, mode: Mode) {
+        if !matches!(self.state, State::Idle) {
+            log::warn!("connect ignored: not idle");
+            return;
+        }
+        let (name, addr, host, port) = match target {
+            Target::Peer(id) => match self.peers.get(&id) {
+                None => return self.fail(id.clone(), Failure::Unreachable { addr: id }),
+                Some(p) if !p.compatible => {
+                    return self.fail(display_name(&p.name), Failure::Incompatible);
+                }
+                Some(p) => (
+                    display_name(&p.name),
+                    SocketAddr::new(p.ip, p.port).to_string(),
+                    p.ip.to_string(),
+                    p.port,
+                ),
+            },
+            Target::Address(input) => {
+                let input = input.trim().to_owned();
+                match parse_address(&input) {
+                    Ok((host, port)) => (input.clone(), input, host, port),
+                    Err(_) => {
+                        return self.fail(input.clone(), Failure::Unreachable { addr: input });
+                    }
+                }
+            }
+        };
+        let generation = self.next_generation();
+        self.set_state(State::Outgoing {
+            generation,
+            name,
+            addr,
+            mode: mode.clone(),
+            session: None,
+            answer_by: None,
+        });
+
+        let (tx, identity) = (self.tx.clone(), self.opts.identity.clone());
+        let request = Msg::Request {
+            mode,
+            device_name: self.opts.device_name.clone(),
+            os: std::env::consts::OS.into(),
+        };
+        thread::spawn(move || {
+            // Name resolution may block, so it runs here, not on the coordinator.
+            let connected = (host.as_str(), port)
+                .to_socket_addrs()
+                .into_iter()
+                .flatten()
+                .find_map(|a| Session::connect(a, &identity).ok());
+            let Some((session, events)) = connected else {
+                let _ = tx.send(Input::ConnectFailed { generation });
+                return;
+            };
+            let _ = session.send(request);
+            if tx
+                .send(Input::Connected {
+                    generation,
+                    session,
+                })
+                .is_err()
+            {
+                return;
+            }
+            // Same thread, same channel: events always follow `Connected`.
+            for event in events {
+                if tx.send(Input::Session { generation, event }).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn fail(&mut self, name: String, failure: Failure) {
+        self.emit(RuntimeEvent::RequestFailed { name, failure });
+    }
+
+    pub(super) fn on_connected(&mut self, generation: u64, new: Session) {
+        match &mut self.state {
+            State::Outgoing {
+                generation: g,
+                name,
+                mode,
+                session: slot @ None,
+                answer_by,
+                ..
+            } if *g == generation => {
+                *answer_by = Some(Instant::now() + self.opts.timing.answer_timeout);
+                let event = RuntimeEvent::Waiting {
+                    name: name.clone(),
+                    mode: mode.clone(),
+                    sas: new.sas(),
+                };
+                *slot = Some(new);
+                self.emit(event);
+            }
+            // Cancelled meanwhile.
+            _ => new.close(),
+        }
+    }
+
+    pub(super) fn on_connect_failed(&mut self, generation: u64) {
+        if self.state.generation() != Some(generation) {
+            return;
+        }
+        if let State::Outgoing { name, addr, .. } = mem::replace(&mut self.state, State::Idle) {
+            self.set_state(State::Idle);
+            self.fail(name, Failure::Unreachable { addr });
+        }
+    }
+
+    pub(super) fn cancel_outgoing(&mut self) {
+        if let State::Outgoing { session, .. } = &self.state {
+            if let Some(s) = session {
+                s.close();
+            }
+            self.set_state(State::Idle);
+        }
+    }
+
+    pub(super) fn on_incoming(&mut self, (session, events): Incoming) {
+        let Some(peer) = session.peer_addr() else {
+            return session.close();
+        };
+        // IPv4-mapped IPv6 must match the plain IPv4 entry.
+        let ip = peer.ip().to_canonical();
+        let id = device_id(&session.remote_public());
+        let now = Instant::now();
+        // A declined device or IP is turned away silently.
+        let reason = if self.declined.is_ignored(&id, ip, now) {
+            RejectReason::Declined
+        } else if !matches!(self.state, State::Idle) || self.listener.is_none() {
+            RejectReason::Busy
+        } else {
+            let generation = self.next_generation();
+            super::forward(&self.tx, events, move |event| Input::Session {
+                generation,
+                event,
+            });
+            return self.set_state(State::IncomingPending {
+                generation,
+                session,
+                id,
+                ip,
+                request_by: now + self.opts.timing.request_wait,
+            });
+        };
+        reply(&session, Some(reason));
+        session.close();
+    }
+
+    pub(super) fn answer(&mut self, accept: bool) {
+        if !matches!(self.state, State::IncomingDialog { .. }) {
+            return;
+        }
+        let State::IncomingDialog {
+            generation,
+            session,
+            from,
+            ip,
+            mode,
+        } = mem::replace(&mut self.state, State::Idle)
+        else {
+            unreachable!()
+        };
+        if accept {
+            reply(&session, None);
+            self.set_state(State::Active {
+                generation,
+                session,
+            });
+            self.visibility.session_started();
+            self.emit(RuntimeEvent::SessionStarted {
+                mode,
+                initiator: false,
+                peer: from,
+            });
+        } else {
+            reply(&session, Some(RejectReason::Declined));
+            session.close();
+            self.declined.decline(&from.id, ip, Instant::now());
+            self.set_state(State::Idle);
+        }
+    }
+
+    /// Only called for events of the current session.
+    pub(super) fn on_session_event(&mut self, event: SessionEvent) {
+        let state = mem::replace(&mut self.state, State::Idle);
+        let next = match (state, event) {
+            (
+                State::Outgoing {
+                    name,
+                    mode,
+                    session: Some(session),
+                    generation,
+                    ..
+                },
+                SessionEvent::Msg(Msg::Answer {
+                    accepted: true, os, ..
+                }),
+            ) => {
+                let peer = Requester {
+                    id: device_id(&session.remote_public()),
+                    name,
+                    os: os_name(&os).into(),
+                    ip: session.peer_addr().map(|a| a.ip().to_canonical()),
+                };
+                self.set_state(State::Active {
+                    generation,
+                    session,
+                });
+                self.visibility.session_started();
+                return self.emit(RuntimeEvent::SessionStarted {
+                    mode,
+                    initiator: true,
+                    peer,
+                });
+            }
+            (
+                State::Outgoing {
+                    name,
+                    session: Some(session),
+                    ..
+                },
+                SessionEvent::Msg(Msg::Answer { reason, .. }),
+            ) => {
+                session.close();
+                let failure = match reason {
+                    Some(RejectReason::Busy) => Failure::Busy,
+                    Some(RejectReason::IncompatibleVersion) => Failure::Incompatible,
+                    Some(RejectReason::Declined) | None => Failure::Declined,
+                };
+                self.set_state(State::Idle);
+                return self.fail(name, failure);
+            }
+            (State::Outgoing { name, .. }, SessionEvent::Closed { .. }) => {
+                self.set_state(State::Idle);
+                return self.fail(name, Failure::Lost);
+            }
+            (
+                State::IncomingPending {
+                    generation,
+                    session,
+                    id,
+                    ip,
+                    ..
+                },
+                SessionEvent::Msg(Msg::Request {
+                    mode,
+                    device_name,
+                    os,
+                }),
+            ) => {
+                let from = Requester {
+                    id,
+                    name: display_name(&device_name),
+                    os: os_name(&os).into(),
+                    ip: Some(ip),
+                };
+                self.emit(RuntimeEvent::Incoming {
+                    from: from.clone(),
+                    mode: mode.clone(),
+                    sas: session.sas(),
+                });
+                State::IncomingDialog {
+                    generation,
+                    session,
+                    from,
+                    ip,
+                    mode,
+                }
+            }
+            // Before approval only one `Request` is accepted.
+            (State::IncomingPending { session, .. }, _) => {
+                session.close();
+                State::Idle
+            }
+            (State::IncomingDialog { session, .. }, event) => {
+                if let SessionEvent::Msg(_) = event {
+                    session.close();
+                }
+                // The dialog is on screen, so it must be dismissed.
+                self.emit(RuntimeEvent::IncomingCancelled);
+                State::Idle
+            }
+            (State::Active { .. }, SessionEvent::Closed { by_peer }) => {
+                return self.end_session(by_peer);
+            }
+            // Remote control (Task 8) and files (Task 9) route `Active` messages.
+            (state, _) => state,
+        };
+        self.set_state(next);
+    }
+
+    pub(super) fn end_session_locally(&mut self) {
+        if let State::Active { session, .. } = &self.state {
+            session.close();
+            self.end_session(false);
+        }
+    }
+
+    fn end_session(&mut self, by_peer: bool) {
+        self.set_state(State::Idle);
+        self.visibility.session_ended();
+        self.emit(RuntimeEvent::SessionEnded { by_peer });
+        self.stop_receiving();
+    }
+
+    /// Answer timeout and request wait.
+    pub(super) fn check_state_deadline(&mut self, now: Instant) {
+        if !self.state.deadline().is_some_and(|d| now >= d) {
+            return;
+        }
+        let state = mem::replace(&mut self.state, State::Idle);
+        self.set_state(State::Idle);
+        if let Some(session) = state.session() {
+            session.close();
+        }
+        if let State::Outgoing { name, .. } = state {
+            self.fail(name, Failure::NoAnswer);
+        }
+    }
+}

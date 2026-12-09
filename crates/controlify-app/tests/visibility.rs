@@ -102,3 +102,14 @@ fn redecline_extends_ignore() {
     d.decline("abc", ip("10.0.0.5"), t0 + Duration::from_secs(50));
     assert!(d.is_ignored("abc", ip("10.0.0.5"), t0 + Duration::from_secs(100)));
 }
+
+#[test]
+fn deadline_is_window_end_outside_sessions() {
+    let t0 = Instant::now();
+    let mut v = Visibility::new(RECEIVE_WINDOW);
+    assert_eq!(v.deadline(), None);
+    v.turn_on(t0);
+    assert_eq!(v.deadline(), Some(t0 + RECEIVE_WINDOW));
+    v.session_started();
+    assert_eq!(v.deadline(), None, "no expiry during a session");
+}
