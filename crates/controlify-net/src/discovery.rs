@@ -26,6 +26,8 @@ const READ_TICK: Duration = Duration::from_millis(250);
 const MAX_PACKET: usize = 4096;
 /// Peers tracked at once; announcements from new ids beyond this are ignored.
 pub const MAX_PEERS: usize = 64;
+/// Ids accepted from one source IP, so one host cannot fill the table.
+pub const MAX_PEERS_PER_IP: usize = 4;
 /// Longest accepted `id`, `name` or `os`, in bytes.
 const MAX_FIELD: usize = 64;
 
@@ -140,7 +142,9 @@ fn listen_loop(shared: &Shared, tx: &SyncSender<BTreeMap<String, PeerInfo>>) {
             && let Ok(a) = serde_json::from_slice::<Announce>(&buf[..n])
             && a.id != my_id
             && [&a.id, &a.name, &a.os].iter().all(|f| f.len() <= MAX_FIELD)
-            && (seen.contains_key(&a.id) || seen.len() < MAX_PEERS)
+            && (seen.contains_key(&a.id)
+                || (seen.len() < MAX_PEERS
+                    && seen.values().filter(|(p, _)| p.ip == from.ip()).count() < MAX_PEERS_PER_IP))
         {
             let info = PeerInfo {
                 ip: from.ip(),

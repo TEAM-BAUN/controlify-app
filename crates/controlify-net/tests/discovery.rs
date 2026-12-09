@@ -120,13 +120,14 @@ fn drain(rx: &Receiver<Peers>, window: Duration) -> (usize, Peers) {
 }
 
 #[test]
-fn peer_cap_enforced() {
-    use controlify_net::discovery::MAX_PEERS;
+fn per_ip_cap_enforced() {
+    use controlify_net::discovery::MAX_PEERS_PER_IP;
     let (pa, nowhere) = (45_161, 45_169);
     let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1)).unwrap();
-    flood(pa, (0..MAX_PEERS + 40).map(|i| me(&format!("p{i}"), 1)));
+    // One source IP claiming many ids cannot crowd out other peers.
+    flood(pa, (0..100).map(|i| me(&format!("p{i}"), 1)));
     let (count, last) = drain(&arx, Duration::from_millis(1_500));
-    assert_eq!(last.len(), MAX_PEERS);
+    assert_eq!(last.len(), MAX_PEERS_PER_IP);
     // Throttled to one list per tick, not one per packet.
     assert!(count <= 8, "{count} lists emitted for one burst");
 }
