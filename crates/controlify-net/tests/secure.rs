@@ -75,6 +75,31 @@ fn identity_persists() {
 }
 
 #[test]
+fn empty_key_file_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("identity.key");
+    std::fs::write(&path, b"").unwrap();
+    let first = Identity::load_or_create(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap().len(), 32);
+    let second = Identity::load_or_create(&path).unwrap();
+    assert_eq!(first.public(), second.public());
+}
+
+#[cfg(unix)]
+#[test]
+fn key_file_is_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("identity.key");
+    // A broken, world-readable key file left behind: the replacement must be private.
+    std::fs::write(&path, b"short").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    Identity::load_or_create(&path).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
 fn device_id_is_10_hex() {
     let id = device_id(&Identity::generate().public());
     assert_eq!(id.len(), 10);

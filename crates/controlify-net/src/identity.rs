@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use blake2::{Blake2s256, Digest};
 
@@ -41,29 +41,38 @@ impl Identity {
         self.public
     }
 
-    /// Loads the private key from `path`, creating it (mode 0600 on Unix) if missing.
+    /// Loads the private key from `path`. A missing or damaged key file is
+    /// replaced by a new identity (mode 0600 on Unix); peers then see a new device.
     pub fn load_or_create(path: &Path) -> io::Result<Identity> {
         match fs::read(path) {
             Ok(bytes) => {
-                let private: [u8; 32] = bytes.try_into().map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "identity key must be 32 bytes")
-                })?;
-                Ok(Identity::from_private(private))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let id = Identity::generate();
-                if let Some(dir) = path.parent() {
-                    fs::create_dir_all(dir)?;
+                if let Ok(private) = <[u8; 32]>::try_from(bytes) {
+                    return Ok(Identity::from_private(private));
                 }
-                let mut options = fs::OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-                options.open(path)?.write_all(&id.private)?;
-                Ok(id)
             }
-            Err(e) => Err(e),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
+        let id = Identity::generate();
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        // Write aside and rename, so a crash never leaves a half-written key.
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        // A stale temp file from a crash would block create_new or keep its mode.
+        let _ = fs::remove_file(&tmp);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&tmp)?;
+        file.write_all(&id.private)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(id)
     }
 }
 
