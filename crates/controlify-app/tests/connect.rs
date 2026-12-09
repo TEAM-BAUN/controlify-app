@@ -281,3 +281,42 @@ fn receive_window_expires() {
         "{after:?}"
     );
 }
+
+#[test]
+fn silent_connection_is_dropped_after_request_wait() {
+    let mut b = TestPeer::start(short_timing());
+    let addr = b.receive();
+    let (_session, events) = Session::connect(addr, &Identity::generate()).unwrap();
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(3)),
+        Ok(SessionEvent::Closed { by_peer: true })
+    );
+    b.assert_none(Duration::from_millis(100), is_incoming);
+
+    // B is idle again: a real request gets a dialog, not Busy.
+    let a = TestPeer::start(short_timing());
+    request(&a, addr);
+    b.wait_for(WAIT, is_incoming);
+}
+
+#[test]
+fn second_message_during_dialog_cancels_it() {
+    let mut b = with_timing(|t| t.receive_window = Duration::from_secs(30));
+    let addr = b.receive();
+    let (session, events) = Session::connect(addr, &Identity::generate()).unwrap();
+    let req = Msg::Request {
+        mode: Mode::RemoteControl,
+        device_name: "x".into(),
+        os: "linux".into(),
+    };
+    session.send(req.clone()).unwrap();
+    b.wait_for(WAIT, is_incoming);
+
+    session.send(req).unwrap();
+    b.wait_for(WAIT, |e| *e == RuntimeEvent::IncomingCancelled);
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(3)),
+        Ok(SessionEvent::Closed { by_peer: true })
+    );
+    b.assert_none(Duration::from_millis(100), is_incoming);
+}
