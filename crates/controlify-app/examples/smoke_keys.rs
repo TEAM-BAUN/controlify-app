@@ -21,6 +21,9 @@
 //!   sends media keys).
 //! - Arrows: right 0x4F, left 0x50, down 0x51, up 0x52.
 //! - Autorepeat: hold a letter; several downs, one up.
+//! - Hold Cmd (macOS) and tap a letter: the letter gives a down and an up
+//!   (AppKit sends no key-up to the window while Cmd is held; a missing up
+//!   is a stuck key on the remote).
 //! - Clicking another app's window: no lines while it has focus (macOS,
 //!   Windows; X11 reads all keys, the app gates them with `active`).
 
@@ -60,8 +63,11 @@ fn start_listener(window: &Window) -> RawKeyListener {
         .expect("window handle")
         .as_raw();
     let display = window.display_handle().expect("display handle").as_raw();
-    RawKeyListener::start(handle, display, Arc::new(AtomicBool::new(true)), print_key)
-        .expect("raw key listener")
+    let listener =
+        RawKeyListener::start(handle, display, Arc::new(AtomicBool::new(true)), print_key)
+            .expect("raw key listener");
+    println!("listening; focus the window and type");
+    listener
 }
 
 fn main() {
