@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use controlify_net::identity::device_id;
 use controlify_net::listener::Incoming;
-use controlify_net::msg::{Mode, Msg, RejectReason};
+use controlify_net::msg::{Mode, Msg, RejectReason, Stream};
 use controlify_net::session::{Session, SessionEvent};
 
 use super::{Coordinator, Failure, Input, Requester, RuntimeEvent, Target};
@@ -299,15 +299,12 @@ impl Coordinator {
                 session,
             });
             self.visibility.session_started();
-            let remote = mode == Mode::RemoteControl;
             self.emit(RuntimeEvent::SessionStarted {
-                mode,
+                mode: mode.clone(),
                 initiator: false,
                 peer: from,
             });
-            if remote {
-                self.start_remote(false);
-            }
+            self.start_mode(&mode, false);
         } else {
             reply(&session, Some(RejectReason::Declined));
             session.close();
@@ -343,16 +340,12 @@ impl Coordinator {
                     session,
                 });
                 self.visibility.session_started();
-                let remote = mode == Mode::RemoteControl;
                 self.emit(RuntimeEvent::SessionStarted {
-                    mode,
+                    mode: mode.clone(),
                     initiator: true,
                     peer,
                 });
-                if remote {
-                    self.start_remote(true);
-                }
-                return;
+                return self.start_mode(&mode, true);
             }
             (
                 State::Outgoing {
@@ -438,10 +431,13 @@ impl Coordinator {
             (State::Active { .. }, SessionEvent::Closed { by_peer }) => {
                 return self.end_session(by_peer);
             }
-            // Files (Task 9) will route `Active` messages here too.
             (state @ State::Active { .. }, SessionEvent::Msg(msg)) => {
                 self.set_state(state);
-                return self.on_remote_msg(msg);
+                return if msg.stream() == Stream::File {
+                    self.on_file_msg(msg)
+                } else {
+                    self.on_remote_msg(msg)
+                };
             }
             (state, _) => state,
         };
@@ -472,8 +468,18 @@ impl Coordinator {
         }
     }
 
+    /// Starts the mode's part of a session that just started. Files travel
+    /// only in file-transfer sessions (the spec opens the file window there).
+    fn start_mode(&mut self, mode: &Mode, initiator: bool) {
+        match mode {
+            Mode::RemoteControl => self.start_remote(initiator),
+            Mode::FileTransfer => self.start_files(initiator),
+        }
+    }
+
     fn end_session(&mut self, by_peer: bool) {
         self.stop_remote();
+        self.stop_files();
         self.set_state(State::Idle);
         self.visibility.session_ended();
         self.emit(RuntimeEvent::SessionEnded { by_peer });

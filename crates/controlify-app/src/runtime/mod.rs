@@ -8,6 +8,7 @@
 //! `recv_timeout`.
 
 mod connect;
+mod files;
 mod remote;
 
 use std::collections::BTreeMap;
@@ -34,6 +35,8 @@ use controlify_platform::streamer::StreamerEvent;
 use crate::sanitize::{display_name, os_name};
 use crate::visibility::{DECLINE_IGNORE, DeclineList, RECEIVE_WINDOW, Visibility};
 use connect::State;
+pub use files::FileUpdate;
+use files::Files;
 use remote::{FrameMailbox, FrameSlot, Remote};
 
 /// Every duration the runtime waits for; tests shorten them.
@@ -212,6 +215,8 @@ pub enum RuntimeEvent {
     ClipboardActive(bool),
     /// Target: the screen cannot be captured.
     StreamFailed(String),
+    /// File transfer: a file was queued, progressed or ended.
+    File(FileUpdate),
 }
 
 /// Handle to the coordinator thread. Send `Shutdown` to stop it; dropping
@@ -270,6 +275,11 @@ enum Input {
     FrameReady {
         generation: u64,
     },
+    /// From the file sender thread.
+    File {
+        generation: u64,
+        update: FileUpdate,
+    },
 }
 
 struct Coordinator {
@@ -291,6 +301,8 @@ struct Coordinator {
     peers: BTreeMap<String, PeerInfo>,
     /// Exists while a remote-control session is active.
     remote: Option<Remote>,
+    /// Exists while a file-transfer session is active.
+    files: Option<Files>,
     frames: Arc<FrameMailbox>,
     frame_slot: FrameSlot,
 }
@@ -316,6 +328,7 @@ impl Coordinator {
             announced_port: DEFAULT_PORT,
             peers: BTreeMap::new(),
             remote: None,
+            files: None,
             frames: Arc::default(),
             frame_slot: Arc::default(),
         };
@@ -391,6 +404,11 @@ impl Coordinator {
                     self.emit(RuntimeEvent::FrameReady);
                 }
             }
+            Input::File { generation, update } => {
+                if self.state.generation() == Some(generation) {
+                    self.on_sender_update(update);
+                }
+            }
         }
     }
 
@@ -412,8 +430,8 @@ impl Coordinator {
             cmd @ (RuntimeCommand::Input(_)
             | RuntimeCommand::SetViewOnly(_)
             | RuntimeCommand::SetQuality(_)) => self.remote_command(cmd),
-            // File transfer (Task 9).
-            RuntimeCommand::SendFiles(_) | RuntimeCommand::CancelFile(_) => {}
+            RuntimeCommand::SendFiles(paths) => self.send_files(paths),
+            RuntimeCommand::CancelFile(id) => self.cancel_file(id),
             RuntimeCommand::Shutdown => unreachable!("handled by run"),
         }
     }
@@ -550,6 +568,8 @@ impl Coordinator {
     fn shutdown(mut self) {
         // Releases keys held by the peer before the app quits.
         self.stop_remote();
+        // Deletes `.part` files before the app quits.
+        self.stop_files();
         if let Some(session) = self.state.session() {
             session.close();
         }

@@ -121,7 +121,7 @@ fn is_input(msg: &Msg) -> bool {
 }
 
 impl Coordinator {
-    fn active(&self) -> Option<(u64, Session)> {
+    pub(super) fn active(&self) -> Option<(u64, Session)> {
         match &self.state {
             State::Active {
                 generation,

@@ -7,10 +7,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use controlify_app::runtime::{
-    PlatformHooks, Runtime, RuntimeCommand, RuntimeEvent, RuntimeOptions, Timing,
+    PlatformHooks, Runtime, RuntimeCommand, RuntimeEvent, RuntimeOptions, Target, Timing,
 };
 use controlify_net::identity::{Identity, device_id};
-use controlify_net::msg::Quality;
+use controlify_net::msg::{Mode, Quality};
 use tempfile::TempDir;
 
 /// Generous bound for events that must arrive.
@@ -133,5 +133,27 @@ impl TestPeer {
 impl Drop for TestPeer {
     fn drop(&mut self) {
         self.runtime.send(RuntimeCommand::Shutdown);
+    }
+}
+
+/// `initiator` asks `target` for a `mode` session, the target accepts, and
+/// both report `SessionStarted`.
+pub fn start_session(initiator: &mut TestPeer, target: &mut TestPeer, mode: Mode) {
+    let addr = target.receive();
+    initiator.send(RuntimeCommand::Connect {
+        target: Target::Address(addr.to_string()),
+        mode,
+    });
+    let RuntimeEvent::Incoming { request, .. } =
+        target.wait_for(WAIT, |e| matches!(e, RuntimeEvent::Incoming { .. }))
+    else {
+        unreachable!()
+    };
+    target.send(RuntimeCommand::Answer {
+        request,
+        accept: true,
+    });
+    for peer in [initiator, target] {
+        peer.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
     }
 }

@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{TestPeer, WAIT};
-use controlify_app::runtime::{PlatformHooks, RuntimeCommand, RuntimeEvent, Target};
+use common::{TestPeer, WAIT, start_session};
+use controlify_app::runtime::{PlatformHooks, RuntimeCommand, RuntimeEvent};
 use controlify_net::msg::{Mode, Msg, Quality, ViewOnlyReason};
 use controlify_platform::PlatformError;
 use controlify_platform::frame::Frame;
@@ -145,23 +145,7 @@ fn session(can_inject: bool) -> Pair {
     let (hooks, fakes) = fake_hooks(can_inject);
     let mut viewer = TestPeer::start_with(|_| {});
     let mut target = TestPeer::start_with(|o| o.platform = hooks);
-    let addr = target.receive();
-    viewer.send(RuntimeCommand::Connect {
-        target: Target::Address(addr.to_string()),
-        mode: Mode::RemoteControl,
-    });
-    let RuntimeEvent::Incoming { request, .. } =
-        target.wait_for(WAIT, |e| matches!(e, RuntimeEvent::Incoming { .. }))
-    else {
-        unreachable!()
-    };
-    target.send(RuntimeCommand::Answer {
-        request,
-        accept: true,
-    });
-    for peer in [&mut viewer, &mut target] {
-        peer.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
-    }
+    start_session(&mut viewer, &mut target, Mode::RemoteControl);
     Pair {
         viewer,
         target,
