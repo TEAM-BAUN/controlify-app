@@ -12,6 +12,7 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{self, Input, InputEvent, InputState};
 use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -29,13 +30,17 @@ use gpui_kit::{
 use crate::address::parse_address;
 use crate::config::clean_device_name;
 use crate::runtime::PeerView;
-use crate::text::{Text, fill, t};
+use crate::text::{I18n, Lang, Text, fill, t};
 use crate::ui::WindowManager;
 use crate::ui::model::{AppModel, Overlay, WindowIntent};
 use crate::ui::request_dialogs::{open_incoming, open_result, open_waiting};
 use crate::ui::theme::MONO_FONT;
 use crate::ui::widgets::icon_tile::icon_tile;
 use crate::ui::widgets::status_dot::status_dot;
+use crate::update::release_page;
+
+/// Keys the update notice, so a later one replaces it.
+struct UpdateNotice;
 
 /// Figma `derived/success_tint` and `derived/warning_tint`.
 const STATUS_TINT: f32 = 0.14;
@@ -49,6 +54,10 @@ pub struct MainWindow {
     /// The overlay the open request dialog shows, and that dialog.
     shown: Overlay,
     dialog: Option<DialogId>,
+    /// The newer version already announced, so a notice shows once.
+    notified_update: Option<String>,
+    /// The language the address placeholder was set in.
+    lang: Lang,
     /// Redraws the receiving countdown once a second.
     _tick: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -84,6 +93,7 @@ impl MainWindow {
             cx.observe_in(&model, window, |this, _, window, cx| {
                 this.sync(window, cx);
                 this.sync_overlay(window, cx);
+                this.sync_update(window, cx);
                 cx.notify();
             }),
         ];
@@ -113,12 +123,17 @@ impl MainWindow {
             devices,
             shown: Overlay::None,
             dialog: None,
+            notified_update: None,
+            lang: cx.global::<I18n>().0,
             _tick: tick,
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
         // The window's Root, which hosts dialogs, does not exist yet.
-        cx.defer_in(window, |this, window, cx| this.sync_overlay(window, cx));
+        cx.defer_in(window, |this, window, cx| {
+            this.sync_overlay(window, cx);
+            this.sync_update(window, cx);
+        });
         this
     }
 
@@ -142,9 +157,43 @@ impl MainWindow {
         };
     }
 
+    /// Announces a newer release found by the update check, once per version.
+    fn sync_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(version) = self.model.read(cx).update_available() else {
+            return;
+        };
+        if self.notified_update.as_deref() == Some(version) {
+            return;
+        }
+        let version = version.to_owned();
+        let title = fill(t(cx, Text::VersionAvailable), &[("version", &version)]);
+        self.notified_update = Some(version);
+        window.push_notification(
+            Notification::info(title)
+                .id::<UpdateNotice>()
+                .action(|_, _, cx| {
+                    Button::new("view-release")
+                        .primary()
+                        .small()
+                        .label(t(cx, Text::ViewRelease))
+                        .on_click(|_, _, cx| cx.open_url(&release_page()))
+                }),
+            cx,
+        );
+    }
+
     /// Copies the model's peers, selection and typed address into the list
     /// and the input.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The placeholder is kept in the input's state.
+        let lang = cx.global::<I18n>().0;
+        if lang != self.lang {
+            self.lang = lang;
+            let placeholder = t(cx, Text::AddressPlaceholder);
+            self.address.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx)
+            });
+        }
         let model = self.model.read(cx);
         let peers = model.peers().to_vec();
         let selected = model.selected().map(str::to_owned);

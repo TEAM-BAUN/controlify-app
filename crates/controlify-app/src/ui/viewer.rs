@@ -47,7 +47,7 @@ impl SelectItem for MonitorItem {
 }
 
 #[derive(Clone)]
-struct QualityItem {
+pub(crate) struct QualityItem {
     label: SharedString,
     quality: Quality,
 }
@@ -62,6 +62,20 @@ impl SelectItem for QualityItem {
     fn value(&self) -> &Quality {
         &self.quality
     }
+}
+
+/// Auto, High, Low in the current language (also the Settings default).
+pub(crate) fn quality_items(cx: &App) -> Vec<QualityItem> {
+    [
+        (Quality::Auto, Text::QualityAuto),
+        (Quality::High, Text::QualityHigh),
+        (Quality::Low, Text::QualityLow),
+    ]
+    .map(|(quality, label)| QualityItem {
+        label: t(cx, label).into(),
+        quality,
+    })
+    .to_vec()
 }
 
 pub struct ViewerWindow {
@@ -177,16 +191,7 @@ impl ViewerHeader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let qualities = [
-            (Quality::Auto, Text::QualityAuto),
-            (Quality::High, Text::QualityHigh),
-            (Quality::Low, Text::QualityLow),
-        ]
-        .map(|(quality, label)| QualityItem {
-            label: t(cx, label).into(),
-            quality,
-        })
-        .to_vec();
+        let qualities = quality_items(cx);
         let start = model.read(cx).config().quality.clone();
         let selected = qualities
             .iter()

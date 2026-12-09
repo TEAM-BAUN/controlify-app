@@ -5,6 +5,7 @@ use controlify_app::config::{Config, clean_device_name, config_dir, downloads_di
 use controlify_app::identity_store::{KeyringStore, load_identity};
 use controlify_app::runtime::{PlatformHooks, RuntimeOptions, Timing};
 use controlify_app::text::I18n;
+use controlify_app::ui::WindowManager;
 use controlify_app::ui::assets::{AppAssets, load_fonts};
 use controlify_app::ui::bridge::{Offline, RuntimeBridge};
 use controlify_app::ui::main_window::MainWindow;
@@ -39,7 +40,8 @@ fn start_runtime(
 fn main() {
     controlify_platform::monitor::enable_dpi_awareness();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    let config = Config::load(&config_dir().join("config.json"), Config::defaults);
+    let config_path = config_dir().join("config.json");
+    let config = Config::load(&config_path, Config::defaults);
     gpui_kit::application()
         .with_assets(AppAssets)
         .run(move |cx: &mut App| {
@@ -49,13 +51,18 @@ fn main() {
             }
             theme::apply(cx);
             cx.set_global(I18n(config.lang));
-            let model = cx.new(|cx| match start_runtime(&config, cx.weak_entity(), cx) {
-                Ok((bridge, id)) => AppModel::new(Rc::new(bridge), config, cx).with_device_id(id),
-                Err(err) => {
-                    log::error!("runtime not started, running offline: {err}");
-                    let port: Rc<dyn RuntimePort> = Rc::new(Offline);
-                    AppModel::new(port, config, cx)
-                }
+            let model = cx.new(|cx| {
+                let model = match start_runtime(&config, cx.weak_entity(), cx) {
+                    Ok((bridge, id)) => {
+                        AppModel::new(Rc::new(bridge), config, cx).with_device_id(id)
+                    }
+                    Err(err) => {
+                        log::error!("runtime not started, running offline: {err}");
+                        let port: Rc<dyn RuntimePort> = Rc::new(Offline);
+                        AppModel::new(port, config, cx)
+                    }
+                };
+                model.with_config_path(config_path)
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -65,9 +72,17 @@ fn main() {
                 ))),
                 ..TitleBar::window_options()
             };
+            let main_model = model.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| MainWindow::new(model, window, cx))
+                cx.new(|cx| MainWindow::new(main_model, window, cx))
             })
             .detach_and_log_err(cx);
+            // After the main window: the first-run guide opens over it, and an
+            // update notice needs it.
+            let intents = model.update(cx, |m, cx| {
+                m.startup_update_check(cx);
+                m.first_run_intents()
+            });
+            WindowManager::execute(intents, &model, cx);
         });
 }

@@ -4,29 +4,33 @@ pub mod file_window;
 pub mod main_window;
 pub mod model;
 pub mod notifier;
+pub mod permissions_window;
 pub mod remote_surface;
 pub mod request_dialogs;
+pub mod settings_window;
 pub mod theme;
 pub mod viewer;
 pub mod widgets {
     pub mod icon_tile;
+    pub mod permission_row;
     pub mod sas_code;
     pub mod status_dot;
 }
 
 use std::mem;
 
-use gpui_kit::component::{ActiveTheme, TitleBar};
+use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Entity, Global, Pixels, SharedString, Size, TitlebarOptions,
-    Window, WindowBounds, WindowKind, WindowOptions, div, px, size,
+    AnyWindowHandle, App, Bounds, Entity, Global, Pixels, Size, TitlebarOptions, Window,
+    WindowBounds, WindowKind, WindowOptions, px, size,
 };
 
-use crate::text::{Text, t};
 use file_window::FileWindow;
 use model::{AppModel, WindowIntent};
 use notifier::{NotifierWindow, notifier_height};
+use permissions_window::PermissionsWindow;
+use settings_window::SettingsWindow;
 use viewer::ViewerWindow;
 
 /// Holds the handles of every secondary window and executes
@@ -109,21 +113,29 @@ impl WindowManager {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
                 }
-                WindowIntent::OpenPermissions => placeholder(
+                // The guide exists only on macOS.
+                WindowIntent::OpenPermissions if cfg!(target_os = "macos") => open(
                     Slot::Permissions,
-                    Text::Permissions,
-                    size(px(560.), px(480.)),
-                    WindowKind::Normal,
+                    WindowOptions {
+                        is_resizable: false,
+                        ..TitleBar::window_options()
+                    },
+                    size(px(560.), px(439.)),
                     model,
                     cx,
+                    |model, window, cx| cx.new(|cx| PermissionsWindow::new(model, window, cx)),
                 ),
-                WindowIntent::OpenSettings => placeholder(
+                WindowIntent::OpenPermissions => {}
+                WindowIntent::OpenSettings => open(
                     Slot::Settings,
-                    Text::General,
-                    size(px(560.), px(480.)),
-                    WindowKind::Normal,
+                    WindowOptions {
+                        window_min_size: Some(size(px(560.), px(400.))),
+                        ..TitleBar::window_options()
+                    },
+                    size(px(640.), px(666.)),
                     model,
                     cx,
+                    |model, window, cx| cx.new(|cx| SettingsWindow::new(model, window, cx)),
                 ),
             }
         }
@@ -136,30 +148,6 @@ impl WindowManager {
             Slot::Settings => Some(&mut self.settings),
         }
     }
-}
-
-/// shortcut: the permissions and settings windows are placeholders until
-/// Task 18 replaces them.
-fn placeholder(
-    slot: Slot,
-    label: Text,
-    window_size: Size<Pixels>,
-    kind: WindowKind,
-    model: &Entity<AppModel>,
-    cx: &mut App,
-) {
-    let options = WindowOptions {
-        titlebar: Some(TitlebarOptions {
-            title: Some("Controlify".into()),
-            ..Default::default()
-        }),
-        kind,
-        ..Default::default()
-    };
-    let label: SharedString = t(cx, label).into();
-    open(slot, options, window_size, model, cx, move |_, _, cx| {
-        cx.new(|_| Placeholder::new(label))
-    });
 }
 
 /// Opens `build`'s view centered at `window_size`. A session window closes
@@ -209,31 +197,4 @@ fn open<V: Render>(
         build(model, window, cx)
     })
     .detach_and_log_err(cx);
-}
-
-/// A centered label; stands in for windows that are not built yet.
-pub struct Placeholder {
-    label: SharedString,
-}
-
-impl Placeholder {
-    pub fn new(label: impl Into<SharedString>) -> Self {
-        Placeholder {
-            label: label.into(),
-        }
-    }
-}
-
-impl Render for Placeholder {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().muted_foreground)
-            .font_family(theme::MONO_FONT)
-            .child(self.label.clone())
-    }
 }

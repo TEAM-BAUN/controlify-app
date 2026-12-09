@@ -21,6 +21,10 @@
 //! The file transfer window `14:441` with synthetic rows: sending (live
 //! progress and rate), queued, sent, cancelled; receiving (live), received
 //! twice (Show in folder), failed.
+//!
+//! `14:621`: the permissions guide (macOS only), Screen Recording granted
+//! and Accessibility missing. `14:693`: the settings window, last checked
+//! today. `update`: the main window with the update notice for 99.0.0.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -39,7 +43,7 @@ use controlify_app::ui::model::{AppModel, RuntimePort, WindowIntent};
 use controlify_app::ui::theme;
 use controlify_net::msg::{Mode, MonitorInfo, ViewOnlyReason};
 use controlify_platform::jpeg::Bgra;
-use controlify_platform::permissions::{Capabilities, Limitation};
+use controlify_platform::permissions::{Capabilities, Limitation, Pane};
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Bounds, WindowBounds, WindowOptions, px, size};
@@ -267,6 +271,8 @@ fn main() {
             cx.set_global(I18n(Lang::En));
             let config = Config {
                 device_name: "Ahmet's MacBook Air".into(),
+                lang: Lang::En,
+                last_update_check: Some(controlify_app::update::now_unix()),
                 ..Config::defaults()
             };
             let viewer = ["13:364", "13:420", "19:877"].contains(&state.as_str());
@@ -279,7 +285,10 @@ fn main() {
             let notifier = ["13:469", "19:876", "13:498"].contains(&state.as_str());
             let windows_note = state == "13:469";
             let model = cx.new(|cx| {
-                let model = AppModel::new(port, config, cx).with_device_id("R3MZ8KPT".into());
+                let model = AppModel::new(port, config, cx)
+                    .with_device_id("R3MZ8KPT".into())
+                    .with_pane_check(|pane| pane == Pane::ScreenRecording)
+                    .with_update_fetch(|| Ok("v99.0.0".into()));
                 if windows_note {
                     model.with_capabilities(Capabilities {
                         capture: true,
@@ -335,6 +344,18 @@ fn main() {
             if state == "14:441" {
                 open_files(&model, cx);
                 return;
+            }
+            let window = match state.as_str() {
+                "14:621" => Some(WindowIntent::OpenPermissions),
+                "14:693" => Some(WindowIntent::OpenSettings),
+                _ => None,
+            };
+            if let Some(window) = window {
+                WindowManager::execute(vec![window], &model, cx);
+                return;
+            }
+            if state == "update" {
+                model.update(cx, |m, cx| m.check_for_updates(cx));
             }
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| MainWindow::new(model, window, cx))

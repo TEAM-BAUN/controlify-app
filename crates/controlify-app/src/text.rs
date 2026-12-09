@@ -172,6 +172,20 @@ pub enum Text {
     /// `{n}`
     FileCount,
     FoldersNotSent,
+    ScreenRecordingHint,
+    AccessibilityHint,
+    Granted,
+    SkipForNow,
+    Continue,
+    OpenGuide,
+    /// `{version}`
+    AppVersion,
+    /// `{time}`
+    UpToDateToday,
+    /// `{date}`
+    UpToDateOn,
+    NotCheckedYet,
+    ViewRelease,
 }
 
 impl Text {
@@ -301,6 +315,17 @@ impl Text {
         Text::OneFile,
         Text::FileCount,
         Text::FoldersNotSent,
+        Text::ScreenRecordingHint,
+        Text::AccessibilityHint,
+        Text::Granted,
+        Text::SkipForNow,
+        Text::Continue,
+        Text::OpenGuide,
+        Text::AppVersion,
+        Text::UpToDateToday,
+        Text::UpToDateOn,
+        Text::NotCheckedYet,
+        Text::ViewRelease,
     ];
 }
 
@@ -399,7 +424,7 @@ fn en(t: Text) -> &'static str {
         }
         Text::ScreenRecording => "Screen Recording",
         Text::Accessibility => "Accessibility",
-        Text::OpenSettings => "Open Settings",
+        Text::OpenSettings => "Open System Settings",
         Text::Done => "Done",
         Text::General => "General",
         Text::DeviceName => "Device name",
@@ -479,6 +504,17 @@ fn en(t: Text) -> &'static str {
         Text::OneFile => "1 file",
         Text::FileCount => "{n} files",
         Text::FoldersNotSent => "Folders can't be sent. Drop the files inside instead.",
+        Text::ScreenRecordingHint => "Lets the other computer see this screen.",
+        Text::AccessibilityHint => "Lets the other computer use your mouse and keyboard.",
+        Text::Granted => "Granted",
+        Text::SkipForNow => "Skip for now",
+        Text::Continue => "Continue",
+        Text::OpenGuide => "Open guide…",
+        Text::AppVersion => "Controlify {version}",
+        Text::UpToDateToday => "Up to date · last checked today at {time}",
+        Text::UpToDateOn => "Up to date · last checked {date}",
+        Text::NotCheckedYet => "Not checked yet",
+        Text::ViewRelease => "View release",
     }
 }
 
@@ -581,7 +617,7 @@ fn tr(t: Text) -> &'static str {
         }
         Text::ScreenRecording => "Ekran Kaydı",
         Text::Accessibility => "Erişilebilirlik",
-        Text::OpenSettings => "Ayarları Aç",
+        Text::OpenSettings => "Sistem Ayarları'nı Aç",
         Text::Done => "Bitti",
         Text::General => "Genel",
         Text::DeviceName => "Cihaz adı",
@@ -659,6 +695,17 @@ fn tr(t: Text) -> &'static str {
         Text::OneFile => "1 dosya",
         Text::FileCount => "{n} dosya",
         Text::FoldersNotSent => "Klasörler gönderilemez. İçindeki dosyaları bırakın.",
+        Text::ScreenRecordingHint => "Diğer bilgisayar bu ekranı görebilir.",
+        Text::AccessibilityHint => "Diğer bilgisayar fare ve klavyenizi kullanabilir.",
+        Text::Granted => "İzin verildi",
+        Text::SkipForNow => "Şimdilik atla",
+        Text::Continue => "Devam",
+        Text::OpenGuide => "Rehberi aç…",
+        Text::AppVersion => "Controlify {version}",
+        Text::UpToDateToday => "Güncel · son denetim bugün {time}",
+        Text::UpToDateOn => "Güncel · son denetim {date}",
+        Text::NotCheckedYet => "Henüz denetlenmedi",
+        Text::ViewRelease => "Sürümü görüntüle",
     }
 }
 

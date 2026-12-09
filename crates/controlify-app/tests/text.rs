@@ -129,10 +129,21 @@ fn position(t: Text) -> usize {
         Text::OneFile => 122,
         Text::FileCount => 123,
         Text::FoldersNotSent => 124,
+        Text::ScreenRecordingHint => 125,
+        Text::AccessibilityHint => 126,
+        Text::Granted => 127,
+        Text::SkipForNow => 128,
+        Text::Continue => 129,
+        Text::OpenGuide => 130,
+        Text::AppVersion => 131,
+        Text::UpToDateToday => 132,
+        Text::UpToDateOn => 133,
+        Text::NotCheckedYet => 134,
+        Text::ViewRelease => 135,
     }
 }
 
-const VARIANTS: usize = 125;
+const VARIANTS: usize = 136;
 
 #[test]
 fn every_text_nonempty_in_both_langs() {

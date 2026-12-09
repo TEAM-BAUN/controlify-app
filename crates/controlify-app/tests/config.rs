@@ -89,3 +89,22 @@ fn defaults_are_usable() {
     assert_eq!(d.last_update_check, None);
     assert!(config_dir().ends_with("Controlify"));
 }
+
+#[test]
+fn old_file_missing_new_fields_keeps_its_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    // Written before `permissions_guide_seen` and `last_update_check` existed.
+    fs::write(
+        &path,
+        br#"{"device_name":"Ahmet's Mac","lang":"Tr","check_updates":false,"quality":"High"}"#,
+    )
+    .unwrap();
+    let config = Config::load(&path, other);
+    assert_eq!(config.device_name, "Ahmet's Mac");
+    assert_eq!(config.lang, Lang::Tr);
+    assert!(!config.check_updates);
+    assert_eq!(config.quality, Quality::High);
+    assert!(!config.permissions_guide_seen);
+    assert_eq!(config.last_update_check, None);
+}

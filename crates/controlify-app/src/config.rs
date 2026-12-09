@@ -11,7 +11,9 @@ use crate::text::{Lang, system_lang};
 
 const MAX_DEVICE_NAME: usize = 64;
 
+/// Fields missing from an older file take their `Config::defaults()` value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     pub device_name: String,
     pub lang: Lang,
@@ -78,6 +80,12 @@ impl Config {
             permissions_guide_seen: false,
             last_update_check: None,
         }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config::defaults()
     }
 }
 

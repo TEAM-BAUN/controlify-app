@@ -1388,6 +1388,7 @@ dependencies = [
  "gethostname",
  "gpui-kit",
  "image",
+ "jiff 1.1.1",
  "keyring",
  "log",
  "raw-window-handle",

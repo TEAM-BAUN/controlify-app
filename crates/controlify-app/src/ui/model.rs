@@ -10,16 +10,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use controlify_net::msg::{Mode, MonitorInfo, ViewOnlyReason};
+use controlify_net::msg::{Mode, MonitorInfo, Quality, ViewOnlyReason};
 use controlify_platform::jpeg::Bgra;
-use controlify_platform::permissions::{Capabilities, capabilities};
+use controlify_platform::permissions::{Capabilities, Pane, capabilities, granted};
 use gpui_kit::{App, AppContext as _, Context, Entity, RenderImage};
 
 use crate::address::parse_address;
-use crate::config::{Config, downloads_dir};
+use crate::config::{Config, clean_device_name, downloads_dir};
 use crate::runtime::{
     Failure, FileUpdate, PeerView, Requester, RuntimeCommand, RuntimeEvent, Target,
 };
+use crate::text::{I18n, Lang};
+use crate::update::{self, REPO, due, fetch_latest, newer_than, now_unix};
 use crate::visibility::RECEIVE_WINDOW;
 
 /// The runtime as the UI sees it; tests substitute a fake.
@@ -179,6 +181,9 @@ const RATE_WINDOW: Duration = Duration::from_secs(1);
 /// Shows a path in the system file manager.
 type RevealPath = Box<dyn Fn(&Path, &mut App)>;
 
+/// Asks for the latest release tag (blocking; runs on the background executor).
+type FetchLatest = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
+
 /// Frees a frame from the sprite atlas.
 pub type ImageDrop = Box<dyn Fn(Arc<RenderImage>, &mut App)>;
 
@@ -213,8 +218,19 @@ impl FrameSlot {
 pub struct AppModel {
     port: Rc<dyn RuntimePort>,
     config: Config,
+    /// Where `config` is saved; `None` (the default, so tests never touch
+    /// the real file) keeps changes in memory.
+    config_path: Option<PathBuf>,
     /// True when this machine has both permissions remote control needs.
     permissions_granted: fn() -> bool,
+    /// One macOS permission; the permissions window polls it.
+    pane_granted: fn(Pane) -> bool,
+    fetch_latest: FetchLatest,
+    update_checking: bool,
+    /// The last check failed; cleared by the next one that succeeds.
+    update_failed: bool,
+    /// A newer release's version, from the last successful check.
+    update_available: Option<String>,
     /// What this machine can do as the controlled side.
     capabilities: Capabilities,
     /// 8 Crockford characters (shown as `XXXX-XXXX`); `None` when the
@@ -251,7 +267,13 @@ impl AppModel {
         AppModel {
             port,
             config,
+            config_path: None,
             permissions_granted: remote_permissions_granted,
+            pane_granted: granted,
+            fetch_latest: Arc::new(|| fetch_latest(REPO)),
+            update_checking: false,
+            update_failed: false,
+            update_available: None,
             capabilities: capabilities(),
             device_id: None,
             receiving: false,
@@ -282,6 +304,28 @@ impl AppModel {
     /// Replaces the macOS permission check (tests).
     pub fn with_permission_check(mut self, granted: fn() -> bool) -> Self {
         self.permissions_granted = granted;
+        self
+    }
+
+    /// Replaces the per-pane check the permissions window polls (tests,
+    /// screenshot states).
+    pub fn with_pane_check(mut self, granted: fn(Pane) -> bool) -> Self {
+        self.pane_granted = granted;
+        self
+    }
+
+    /// Saves every config change to `path`.
+    pub fn with_config_path(mut self, path: PathBuf) -> Self {
+        self.config_path = Some(path);
+        self
+    }
+
+    /// Replaces the GitHub request (tests: no network).
+    pub fn with_update_fetch(
+        mut self,
+        fetch: impl Fn() -> Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.fetch_latest = Arc::new(fetch);
         self
     }
 
@@ -610,6 +654,135 @@ impl AppModel {
         &self.config
     }
 
+    fn save_config(&self) {
+        if let Some(path) = &self.config_path
+            && let Err(err) = self.config.save(path)
+        {
+            log::warn!("config {} not saved: {err}", path.display());
+        }
+    }
+
+    /// Cleans, saves and announces a new device name. Returns false for a
+    /// name that cleans to nothing; the old name stays.
+    pub fn set_device_name(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(name) = clean_device_name(text) else {
+            return false;
+        };
+        if name != self.config.device_name {
+            self.config.device_name = name.clone();
+            self.save_config();
+            // The runtime restarts Discovery with the new name.
+            self.port.send(RuntimeCommand::SetDeviceName(name));
+            cx.notify();
+        }
+        true
+    }
+
+    /// Switches the UI language and redraws every window.
+    pub fn set_lang(&mut self, lang: Lang, cx: &mut Context<Self>) {
+        if self.config.lang == lang {
+            return;
+        }
+        self.config.lang = lang;
+        self.save_config();
+        cx.set_global(I18n(lang));
+        cx.refresh_windows();
+        // Views rebuild strings they keep in state (placeholders, select
+        // items) from their model observers.
+        cx.notify();
+    }
+
+    pub fn set_check_updates(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.config.check_updates = on;
+        self.save_config();
+        cx.notify();
+    }
+
+    /// The start quality of new viewer sessions. `SetQuality` also updates
+    /// the runtime's start value (and a running viewer session's stream).
+    pub fn set_default_quality(&mut self, quality: Quality, cx: &mut Context<Self>) {
+        if self.config.quality == quality {
+            return;
+        }
+        self.config.quality = quality.clone();
+        self.save_config();
+        self.port.send(RuntimeCommand::SetQuality(quality));
+        cx.notify();
+    }
+
+    /// True if this macOS permission is granted (always true elsewhere).
+    pub fn permission_granted(&self, pane: Pane) -> bool {
+        (self.pane_granted)(pane)
+    }
+
+    /// At startup: the permissions guide, once, on a Mac that misses a
+    /// permission. Showing it marks it seen.
+    pub fn first_run_intents(&mut self) -> Vec<WindowIntent> {
+        if !cfg!(target_os = "macos")
+            || self.config.permissions_guide_seen
+            || (self.permissions_granted)()
+        {
+            return Vec::new();
+        }
+        self.config.permissions_guide_seen = true;
+        self.save_config();
+        vec![WindowIntent::OpenPermissions]
+    }
+
+    /// At startup: checks for an update if enabled and 24 h have passed.
+    pub fn startup_update_check(&mut self, cx: &mut Context<Self>) {
+        if self.config.check_updates && due(self.config.last_update_check, now_unix()) {
+            self.check_for_updates(cx);
+        }
+    }
+
+    /// Asks GitHub for the latest release on the background executor. A
+    /// failure is logged and shown only in Settings.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        cx.notify();
+        let fetch = self.fetch_latest.clone();
+        let task = cx.background_spawn(async move { fetch() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |m, cx| m.finish_update_check(result, cx));
+        })
+        .detach();
+    }
+
+    fn finish_update_check(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+        self.update_checking = false;
+        match result {
+            Ok(tag) => {
+                self.update_failed = false;
+                self.update_available = newer_than(update::CURRENT, &tag).map(|v| v.to_string());
+                self.config.last_update_check = Some(now_unix());
+                self.save_config();
+            }
+            Err(err) => {
+                log::warn!("update check failed: {err}");
+                self.update_failed = true;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn update_checking(&self) -> bool {
+        self.update_checking
+    }
+
+    pub fn update_failed(&self) -> bool {
+        self.update_failed
+    }
+
+    /// A newer release's version (`2.1.0`), if the last check found one.
+    pub fn update_available(&self) -> Option<&str> {
+        self.update_available.as_deref()
+    }
+
     pub fn receiving(&self) -> bool {
         self.receiving
     }
@@ -697,6 +870,5 @@ fn render_image(frame: Bgra) -> Option<RenderImage> {
 }
 
 fn remote_permissions_granted() -> bool {
-    use controlify_platform::permissions::{Pane, granted};
     granted(Pane::ScreenRecording) && granted(Pane::Accessibility)
 }

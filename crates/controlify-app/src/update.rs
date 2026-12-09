@@ -12,6 +12,21 @@ pub const REPO: &str = "TEAM-BAUN/controlify-app";
 
 const DAY_SECS: u64 = 24 * 3600;
 
+/// This build's version.
+pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+
+/// Where a found update is downloaded.
+pub fn release_page() -> String {
+    format!("https://github.com/{REPO}/releases/latest")
+}
+
+/// Seconds since the Unix epoch; 0 if the clock is before it.
+pub fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// `Some(tag version)` if `tag` (optionally `v`-prefixed) is strictly newer than
 /// `current`. Unparseable input gives `None`; semver ordering already ranks a
 /// pre-release below its release.
