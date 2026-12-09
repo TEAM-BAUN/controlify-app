@@ -1,6 +1,7 @@
 //! Platform layer for Controlify: screen capture, JPEG frames, input
 //! injection, clipboard sync, monitors and permission checks.
 
+pub mod clipboard;
 pub mod frame;
 pub mod geometry;
 pub mod input;

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 controlify-net = { version = "0.1.0", path = "../controlify-net" }
 enigo = "0.6.1"
 jpeg-encoder = "0.7.1"
