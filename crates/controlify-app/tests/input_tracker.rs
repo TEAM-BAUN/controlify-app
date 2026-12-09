@@ -12,7 +12,7 @@ fn autorepeat_down_not_forwarded_twice() {
     assert_eq!(t.key(0x04, true), key(0x04, true));
     assert_eq!(t.key(0x04, true), None);
     assert_eq!(t.key(0x04, false), key(0x04, false));
-    assert_eq!(t.button(MouseButton::Left, true).is_some(), true);
+    assert!(t.button(MouseButton::Left, true).is_some());
     assert_eq!(t.button(MouseButton::Left, true), None);
 }
 
