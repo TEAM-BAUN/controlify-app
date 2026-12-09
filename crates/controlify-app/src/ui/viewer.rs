@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::runtime::RuntimeCommand;
-use crate::text::{Text, fill, t};
+use crate::text::{I18n, Lang, Text, fill, t};
 use crate::ui::WindowManager;
 use crate::ui::main_window::chip;
 use crate::ui::model::{AppModel, WindowIntent};
@@ -143,6 +143,8 @@ pub struct ViewerHeader {
     monitor: Option<u32>,
     /// Mirrors the surface's Cmd/Ctrl swap, so render does not read it.
     swap: bool,
+    /// The language the quality items are labeled in.
+    lang: Lang,
     renders: usize,
     /// Redraws the session timer once a second.
     _tick: Task<()>,
@@ -228,6 +230,13 @@ impl ViewerHeader {
             ),
             cx.observe_in(&model, window, |this, _, window, cx| {
                 this.sync_monitors(window, cx);
+                let lang = cx.global::<I18n>().0;
+                if lang != this.lang {
+                    this.lang = lang;
+                    let items = quality_items(cx);
+                    this.quality_select
+                        .update(cx, |state, cx| state.set_items(items, window, cx));
+                }
                 cx.notify();
             }),
         ];
@@ -248,6 +257,7 @@ impl ViewerHeader {
             monitors: Vec::new(),
             monitor: None,
             swap,
+            lang: cx.global::<I18n>().0,
             renders: 0,
             _tick: tick,
             _subscriptions: subscriptions,

@@ -25,6 +25,7 @@
 //! `14:621`: the permissions guide (macOS only), Screen Recording granted
 //! and Accessibility missing. `14:693`: the settings window, last checked
 //! today. `update`: the main window with the update notice for 99.0.0.
+//! Add `tr` to any state for Turkish.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -255,6 +256,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let state = args.first().cloned().unwrap_or_else(|| "19:653".into());
     let offline = args.iter().any(|a| a == "offline");
+    let lang = if args.iter().any(|a| a == "tr") {
+        Lang::Tr
+    } else {
+        Lang::En
+    };
     let mode = if args.iter().any(|a| a == "files") {
         Mode::FileTransfer
     } else {
@@ -268,10 +274,10 @@ fn main() {
                 eprintln!("bundled fonts not loaded: {err:#}");
             }
             theme::apply(cx);
-            cx.set_global(I18n(Lang::En));
+            cx.set_global(I18n(lang));
             let config = Config {
                 device_name: "Ahmet's MacBook Air".into(),
-                lang: Lang::En,
+                lang,
                 last_update_check: Some(controlify_app::update::now_unix()),
                 ..Config::defaults()
             };

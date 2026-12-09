@@ -82,8 +82,11 @@ impl Render for PermissionsWindow {
             )
             .child(
                 v_flex()
+                    .id("permissions-body")
                     .flex_1()
                     .min_h_0()
+                    // Longer (Turkish) copy scrolls instead of running under the footer.
+                    .overflow_y_scroll()
                     .p_6()
                     .gap_4()
                     .child(
