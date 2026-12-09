@@ -1,0 +1,502 @@
+//! UI state shared by every window. Runtime events come in through
+//! [`AppModel::apply`]; user intents go out as `RuntimeCommand`s through a
+//! [`RuntimePort`]. Window changes are returned as [`WindowIntent`]s for the
+//! `WindowManager`.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use controlify_net::msg::{Mode, MonitorInfo, ViewOnlyReason};
+use controlify_platform::jpeg::Bgra;
+use gpui_kit::{Context, RenderImage};
+
+use crate::address::parse_address;
+use crate::config::Config;
+use crate::runtime::{
+    Failure, FileUpdate, PeerView, Requester, RuntimeCommand, RuntimeEvent, Target,
+};
+
+/// The runtime as the UI sees it; tests substitute a fake.
+pub trait RuntimePort {
+    fn send(&self, cmd: RuntimeCommand);
+    fn take_frame(&self) -> Option<Bgra>;
+}
+
+/// The main window's modal state.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Overlay {
+    None,
+    /// `request` goes back in `RuntimeCommand::Answer`.
+    Incoming {
+        request: u64,
+        from: Requester,
+        mode: Mode,
+        sas: String,
+    },
+    Waiting {
+        name: String,
+        mode: Mode,
+        sas: String,
+    },
+    Result {
+        name: String,
+        failure: Failure,
+    },
+}
+
+/// Which session window this side shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionView {
+    /// Remote control, the controlling side.
+    Viewer,
+    /// File transfer, both sides.
+    Files,
+    /// Remote control, the controlled side (notifier only).
+    Controlled,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum WindowIntent {
+    OpenViewer,
+    OpenFiles,
+    OpenNotifier(Mode),
+    CloseSessionWindows,
+    OpenPermissions,
+    OpenSettings,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveSession {
+    mode: Mode,
+    initiator: bool,
+    peer: Requester,
+    view: SessionView,
+    started: Instant,
+}
+
+impl ActiveSession {
+    pub fn mode(&self) -> &Mode {
+        &self.mode
+    }
+
+    pub fn initiator(&self) -> bool {
+        self.initiator
+    }
+
+    /// For a typed address, `name` is the address as typed.
+    pub fn peer(&self) -> &Requester {
+        &self.peer
+    }
+
+    pub fn view(&self) -> SessionView {
+        self.view
+    }
+
+    /// For the session timers.
+    pub fn started(&self) -> Instant {
+        self.started
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FileState {
+    Active,
+    Saved(PathBuf),
+    Sent,
+    Cancelled,
+    Failed(String),
+}
+
+/// One file of the current session, in queue order.
+#[derive(Debug, Clone)]
+pub struct FileRow {
+    id: u32,
+    name: String,
+    size: u64,
+    outgoing: bool,
+    done: u64,
+    state: FileState,
+}
+
+impl FileRow {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn outgoing(&self) -> bool {
+        self.outgoing
+    }
+
+    /// Bytes transferred so far.
+    pub fn done(&self) -> u64 {
+        self.done
+    }
+
+    pub fn state(&self) -> &FileState {
+        &self.state
+    }
+}
+
+pub struct AppModel {
+    port: Rc<dyn RuntimePort>,
+    config: Config,
+    /// True when this machine has both permissions remote control needs.
+    permissions_granted: fn() -> bool,
+    receiving: bool,
+    addr: Option<SocketAddr>,
+    peers: Vec<PeerView>,
+    selected: Option<String>,
+    address_input: String,
+    mode: Mode,
+    overlay: Overlay,
+    session: Option<ActiveSession>,
+    monitors: Vec<MonitorInfo>,
+    view_only: Option<ViewOnlyReason>,
+    clipboard_active: bool,
+    stream_failed: Option<String>,
+    frame: Option<Arc<RenderImage>>,
+    files: Vec<FileRow>,
+}
+
+impl AppModel {
+    pub fn new(port: Rc<dyn RuntimePort>, config: Config) -> Self {
+        AppModel {
+            port,
+            config,
+            permissions_granted: remote_permissions_granted,
+            receiving: false,
+            addr: None,
+            peers: Vec::new(),
+            selected: None,
+            address_input: String::new(),
+            mode: Mode::RemoteControl,
+            overlay: Overlay::None,
+            session: None,
+            monitors: Vec::new(),
+            view_only: None,
+            clipboard_active: false,
+            stream_failed: None,
+            frame: None,
+            files: Vec::new(),
+        }
+    }
+
+    /// Replaces the macOS permission check (tests).
+    pub fn with_permission_check(mut self, granted: fn() -> bool) -> Self {
+        self.permissions_granted = granted;
+        self
+    }
+
+    pub fn apply(
+        &mut self,
+        ev: RuntimeEvent,
+        window_intents: &mut Vec<WindowIntent>,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            RuntimeEvent::Receiving { on, addr } => {
+                self.receiving = on;
+                self.addr = addr;
+            }
+            RuntimeEvent::Peers(peers) => self.peers = peers,
+            RuntimeEvent::Incoming {
+                request,
+                from,
+                mode,
+                sas,
+            } => {
+                if cfg!(target_os = "macos")
+                    && mode == Mode::RemoteControl
+                    && !(self.permissions_granted)()
+                {
+                    window_intents.push(WindowIntent::OpenPermissions);
+                }
+                self.overlay = Overlay::Incoming {
+                    request,
+                    from,
+                    mode,
+                    sas,
+                };
+            }
+            RuntimeEvent::IncomingCancelled => {
+                if matches!(self.overlay, Overlay::Incoming { .. }) {
+                    self.overlay = Overlay::None;
+                }
+            }
+            RuntimeEvent::Waiting { name, mode, sas } => {
+                self.overlay = Overlay::Waiting { name, mode, sas };
+            }
+            RuntimeEvent::RequestFailed { name, failure } => {
+                self.overlay = Overlay::Result { name, failure };
+            }
+            RuntimeEvent::SessionStarted {
+                mode,
+                initiator,
+                peer,
+            } => {
+                let view = match (&mode, initiator) {
+                    (Mode::RemoteControl, true) => SessionView::Viewer,
+                    (Mode::RemoteControl, false) => SessionView::Controlled,
+                    (Mode::FileTransfer, _) => SessionView::Files,
+                };
+                window_intents.push(match view {
+                    SessionView::Viewer => WindowIntent::OpenViewer,
+                    SessionView::Controlled => WindowIntent::OpenNotifier(Mode::RemoteControl),
+                    SessionView::Files => WindowIntent::OpenFiles,
+                });
+                if view == SessionView::Files && !initiator {
+                    window_intents.push(WindowIntent::OpenNotifier(Mode::FileTransfer));
+                }
+                self.overlay = Overlay::None;
+                self.session = Some(ActiveSession {
+                    mode,
+                    initiator,
+                    peer,
+                    view,
+                    started: Instant::now(),
+                });
+            }
+            RuntimeEvent::SessionEnded { .. } => {
+                window_intents.push(WindowIntent::CloseSessionWindows);
+                self.session = None;
+                self.monitors.clear();
+                self.view_only = None;
+                // The runtime never sends `ClipboardActive(false)`.
+                self.clipboard_active = false;
+                self.stream_failed = None;
+                self.frame = None;
+                self.files.clear();
+            }
+            RuntimeEvent::FrameReady => {
+                if let Some(frame) = self.port.take_frame() {
+                    match render_image(frame) {
+                        Some(image) => self.frame = Some(Arc::new(image)),
+                        None => log::warn!("frame buffer does not match its size, dropped"),
+                    }
+                }
+            }
+            RuntimeEvent::Monitors(monitors) => self.monitors = monitors,
+            RuntimeEvent::ViewOnly(reason) => self.view_only = reason,
+            RuntimeEvent::ClipboardActive(on) => self.clipboard_active = on,
+            RuntimeEvent::StreamFailed(error) => self.stream_failed = Some(error),
+            RuntimeEvent::File(update) => self.apply_file(update),
+        }
+        cx.notify();
+    }
+
+    fn apply_file(&mut self, update: FileUpdate) {
+        if let FileUpdate::Queued {
+            id,
+            name,
+            size,
+            outgoing,
+        } = update
+        {
+            self.files.push(FileRow {
+                id,
+                name,
+                size,
+                outgoing,
+                done: 0,
+                state: FileState::Active,
+            });
+            return;
+        }
+        // A refused offer is `Cancelled` without `Queued`.
+        let Some(row) = self.files.iter_mut().find(|f| f.id == update.id()) else {
+            return;
+        };
+        match update {
+            FileUpdate::Queued { .. } => {}
+            FileUpdate::Progress { done, .. } => row.done = done,
+            FileUpdate::Saved { path, .. } => {
+                row.done = row.size;
+                row.state = FileState::Saved(path);
+            }
+            FileUpdate::Sent { .. } => {
+                row.done = row.size;
+                row.state = FileState::Sent;
+            }
+            FileUpdate::Cancelled { .. } => row.state = FileState::Cancelled,
+            FileUpdate::Failed { error, .. } => row.state = FileState::Failed(error),
+        }
+    }
+
+    pub fn set_receiving(&mut self, on: bool, _cx: &mut Context<Self>) {
+        self.port.send(RuntimeCommand::SetReceiving(on));
+    }
+
+    /// Clears the typed address.
+    pub fn select_peer(&mut self, id: String, cx: &mut Context<Self>) {
+        self.selected = Some(id);
+        self.address_input.clear();
+        cx.notify();
+    }
+
+    /// Typing clears the list selection; an emptied input keeps it.
+    pub fn set_address(&mut self, text: String, cx: &mut Context<Self>) {
+        if !text.is_empty() {
+            self.selected = None;
+        }
+        self.address_input = text;
+        cx.notify();
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        cx.notify();
+    }
+
+    /// A selected compatible, non-busy peer or a valid address, with no
+    /// request or session in progress.
+    pub fn can_connect(&self) -> bool {
+        self.target().is_some() && self.overlay == Overlay::None && self.session.is_none()
+    }
+
+    fn target(&self) -> Option<Target> {
+        match &self.selected {
+            Some(id) => self
+                .peers
+                .iter()
+                .any(|p| &p.id == id && p.compatible && !p.busy)
+                .then(|| Target::Peer(id.clone())),
+            None => parse_address(&self.address_input)
+                .is_ok()
+                .then(|| Target::Address(self.address_input.clone())),
+        }
+    }
+
+    pub fn connect(&mut self, _cx: &mut Context<Self>) {
+        if !self.can_connect() {
+            return;
+        }
+        if let Some(target) = self.target() {
+            self.port.send(RuntimeCommand::Connect {
+                target,
+                mode: self.mode.clone(),
+            });
+        }
+    }
+
+    pub fn cancel_outgoing(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.overlay, Overlay::Waiting { .. }) {
+            self.port.send(RuntimeCommand::CancelOutgoing);
+            self.overlay = Overlay::None;
+            cx.notify();
+        }
+    }
+
+    /// Answers the request on screen; does nothing without one.
+    pub fn answer(&mut self, accept: bool, cx: &mut Context<Self>) {
+        if let Overlay::Incoming { request, .. } = self.overlay {
+            self.port.send(RuntimeCommand::Answer { request, accept });
+            self.overlay = Overlay::None;
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_result(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.overlay, Overlay::Result { .. }) {
+            self.overlay = Overlay::None;
+            cx.notify();
+        }
+    }
+
+    /// The windows close when the runtime reports `SessionEnded`.
+    pub fn end_session(&mut self, _cx: &mut Context<Self>) {
+        if self.session.is_some() {
+            self.port.send(RuntimeCommand::EndSession);
+        }
+    }
+
+    /// Session commands without their own intent (input, view-only,
+    /// quality, files).
+    pub fn send(&self, cmd: RuntimeCommand) {
+        self.port.send(cmd);
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn receiving(&self) -> bool {
+        self.receiving
+    }
+
+    /// This machine's LAN address while receiving.
+    pub fn addr(&self) -> Option<SocketAddr> {
+        self.addr
+    }
+
+    pub fn peers(&self) -> &[PeerView] {
+        &self.peers
+    }
+
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    pub fn address_input(&self) -> &str {
+        &self.address_input
+    }
+
+    pub fn mode(&self) -> &Mode {
+        &self.mode
+    }
+
+    pub fn overlay(&self) -> &Overlay {
+        &self.overlay
+    }
+
+    pub fn session(&self) -> Option<&ActiveSession> {
+        self.session.as_ref()
+    }
+
+    pub fn monitors(&self) -> &[MonitorInfo] {
+        &self.monitors
+    }
+
+    pub fn view_only(&self) -> Option<&ViewOnlyReason> {
+        self.view_only.as_ref()
+    }
+
+    pub fn clipboard_active(&self) -> bool {
+        self.clipboard_active
+    }
+
+    pub fn stream_failed(&self) -> Option<&str> {
+        self.stream_failed.as_deref()
+    }
+
+    /// The newest frame. The viewer frees the one it replaces with
+    /// `cx.drop_image`.
+    pub fn frame(&self) -> Option<&Arc<RenderImage>> {
+        self.frame.as_ref()
+    }
+
+    pub fn files(&self) -> &[FileRow] {
+        &self.files
+    }
+}
+
+/// GPUI's image buffer takes BGRA bytes as they are.
+fn render_image(frame: Bgra) -> Option<RenderImage> {
+    let buffer = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)?;
+    Some(RenderImage::new([image::Frame::new(buffer)]))
+}
+
+fn remote_permissions_granted() -> bool {
+    use controlify_platform::permissions::{Pane, granted};
+    granted(Pane::ScreenRecording) && granted(Pane::Accessibility)
+}

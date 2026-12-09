@@ -144,7 +144,7 @@ pub enum FileUpdate {
 }
 
 impl FileUpdate {
-    fn id(&self) -> u32 {
+    pub fn id(&self) -> u32 {
         match self {
             FileUpdate::Queued { id, .. }
             | FileUpdate::Progress { id, .. }

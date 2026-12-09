@@ -1,0 +1,455 @@
+//! App model flows: runtime events in, commands and window intents out.
+
+#[path = "support/fake_port.rs"]
+mod fake_port;
+
+use std::net::SocketAddr;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use controlify_app::config::Config;
+use controlify_app::runtime::{Failure, PeerView, Requester, RuntimeCommand, RuntimeEvent, Target};
+use controlify_app::text::{I18n, Lang};
+use controlify_app::ui::WindowManager;
+use controlify_app::ui::model::{AppModel, Overlay, RuntimePort, SessionView, WindowIntent};
+use controlify_net::msg::Mode;
+use controlify_platform::jpeg::Bgra;
+use fake_port::FakePort;
+use gpui_kit::{AppContext, Entity, TestAppContext, VisualTestContext};
+
+fn setup(
+    cx: &mut TestAppContext,
+    permissions_granted: fn() -> bool,
+) -> (FakePort, Entity<AppModel>) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| cx.set_global(I18n(Lang::En)));
+    let port = FakePort::default();
+    let shared: Rc<dyn RuntimePort> = Rc::new(port.clone());
+    let model = cx.new(|_| {
+        AppModel::new(shared, Config::defaults()).with_permission_check(permissions_granted)
+    });
+    (port, model)
+}
+
+fn apply(model: &Entity<AppModel>, ev: RuntimeEvent, cx: &mut TestAppContext) -> Vec<WindowIntent> {
+    model.update(cx, |m, cx| {
+        let mut intents = Vec::new();
+        m.apply(ev, &mut intents, cx);
+        intents
+    })
+}
+
+fn requester() -> Requester {
+    Requester {
+        id: "ABCD1234".into(),
+        name: "Ada's Mac".into(),
+        os: "macos".into(),
+        ip: Some("192.168.1.20".parse().unwrap()),
+    }
+}
+
+fn incoming(mode: Mode) -> RuntimeEvent {
+    RuntimeEvent::Incoming {
+        request: 7,
+        from: requester(),
+        mode,
+        sas: "123456".into(),
+    }
+}
+
+fn started(mode: Mode, initiator: bool) -> RuntimeEvent {
+    RuntimeEvent::SessionStarted {
+        mode,
+        initiator,
+        peer: requester(),
+    }
+}
+
+fn peer(id: &str, compatible: bool, busy: bool) -> PeerView {
+    PeerView {
+        id: id.into(),
+        name: format!("peer {id}"),
+        os: "linux".into(),
+        addr: "192.168.1.30:54546".parse::<SocketAddr>().unwrap(),
+        busy,
+        compatible,
+    }
+}
+
+fn frame(shade: u8) -> Bgra {
+    Bgra {
+        width: 2,
+        height: 2,
+        pixels: vec![shade; 16],
+    }
+}
+
+#[gpui_kit::test]
+fn incoming_then_accept_opens_notifier(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    let intents = apply(&model, incoming(Mode::RemoteControl), cx);
+    assert!(intents.is_empty(), "permissions granted: {intents:?}");
+    cx.read(|cx| {
+        assert!(matches!(
+            model.read(cx).overlay(),
+            Overlay::Incoming { request: 7, .. }
+        ));
+    });
+
+    model.update(cx, |m, cx| m.answer(true, cx));
+    assert_eq!(
+        port.sent(),
+        vec![RuntimeCommand::Answer {
+            request: 7,
+            accept: true
+        }]
+    );
+    cx.read(|cx| assert_eq!(model.read(cx).overlay(), &Overlay::None));
+
+    let intents = apply(&model, started(Mode::RemoteControl, false), cx);
+    assert_eq!(
+        intents,
+        vec![WindowIntent::OpenNotifier(Mode::RemoteControl)]
+    );
+    cx.read(|cx| {
+        let session = model.read(cx).session().expect("session");
+        assert_eq!(session.view(), SessionView::Controlled);
+        assert_eq!(session.peer(), &requester());
+    });
+}
+
+#[gpui_kit::test]
+fn incoming_control_without_permissions_opens_guide(cx: &mut TestAppContext) {
+    let (_, model) = setup(cx, || false);
+    let intents = apply(&model, incoming(Mode::RemoteControl), cx);
+    if cfg!(target_os = "macos") {
+        assert_eq!(intents, vec![WindowIntent::OpenPermissions]);
+    } else {
+        assert!(intents.is_empty());
+    }
+    // File transfer needs no permission.
+    let intents = apply(&model, incoming(Mode::FileTransfer), cx);
+    assert!(intents.is_empty());
+}
+
+#[gpui_kit::test]
+fn incoming_then_decline_sends_answer_false(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    apply(&model, incoming(Mode::FileTransfer), cx);
+    model.update(cx, |m, cx| m.answer(false, cx));
+    assert_eq!(
+        port.sent(),
+        vec![RuntimeCommand::Answer {
+            request: 7,
+            accept: false
+        }]
+    );
+    cx.read(|cx| assert_eq!(model.read(cx).overlay(), &Overlay::None));
+    // No dialog left: a second answer sends nothing.
+    model.update(cx, |m, cx| m.answer(true, cx));
+    assert_eq!(port.sent().len(), 1);
+}
+
+#[gpui_kit::test]
+fn incoming_cancelled_clears_overlay(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    apply(&model, incoming(Mode::RemoteControl), cx);
+    let intents = apply(&model, RuntimeEvent::IncomingCancelled, cx);
+    assert!(intents.is_empty());
+    cx.read(|cx| assert_eq!(model.read(cx).overlay(), &Overlay::None));
+    assert!(port.sent().is_empty());
+}
+
+#[gpui_kit::test]
+fn waiting_then_declined_shows_result(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    apply(
+        &model,
+        RuntimeEvent::Peers(vec![peer("P1", true, false)]),
+        cx,
+    );
+    model.update(cx, |m, cx| {
+        m.select_peer("P1".into(), cx);
+        m.set_mode(Mode::FileTransfer, cx);
+        m.connect(cx);
+    });
+    assert_eq!(
+        port.sent(),
+        vec![RuntimeCommand::Connect {
+            target: Target::Peer("P1".into()),
+            mode: Mode::FileTransfer
+        }]
+    );
+    apply(
+        &model,
+        RuntimeEvent::Waiting {
+            name: "peer P1".into(),
+            mode: Mode::FileTransfer,
+            sas: "654321".into(),
+        },
+        cx,
+    );
+    cx.read(|cx| assert!(matches!(model.read(cx).overlay(), Overlay::Waiting { .. })));
+    // A request is in flight: no second one.
+    cx.read(|cx| assert!(!model.read(cx).can_connect()));
+
+    apply(
+        &model,
+        RuntimeEvent::RequestFailed {
+            name: "peer P1".into(),
+            failure: Failure::Declined,
+        },
+        cx,
+    );
+    cx.read(|cx| {
+        assert_eq!(
+            model.read(cx).overlay(),
+            &Overlay::Result {
+                name: "peer P1".into(),
+                failure: Failure::Declined
+            }
+        );
+    });
+    model.update(cx, |m, cx| m.dismiss_result(cx));
+    cx.read(|cx| assert_eq!(model.read(cx).overlay(), &Overlay::None));
+    assert_eq!(port.sent().len(), 1);
+}
+
+#[gpui_kit::test]
+fn cancel_outgoing_sends_cancel_and_clears_overlay(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    apply(
+        &model,
+        RuntimeEvent::Waiting {
+            name: "host".into(),
+            mode: Mode::RemoteControl,
+            sas: "111111".into(),
+        },
+        cx,
+    );
+    model.update(cx, |m, cx| m.cancel_outgoing(cx));
+    assert_eq!(port.sent(), vec![RuntimeCommand::CancelOutgoing]);
+    cx.read(|cx| assert_eq!(model.read(cx).overlay(), &Overlay::None));
+}
+
+#[gpui_kit::test]
+fn address_typing_clears_selection(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    apply(
+        &model,
+        RuntimeEvent::Peers(vec![peer("P1", true, false)]),
+        cx,
+    );
+    model.update(cx, |m, cx| m.select_peer("P1".into(), cx));
+    model.update(cx, |m, cx| m.set_address("10.0.0.5:9000".into(), cx));
+    cx.read(|cx| {
+        let m = model.read(cx);
+        assert_eq!(m.selected(), None);
+        assert!(m.can_connect());
+    });
+
+    // Selecting a peer clears the address; an emptied input keeps the selection.
+    model.update(cx, |m, cx| {
+        m.select_peer("P1".into(), cx);
+        m.set_address(String::new(), cx);
+    });
+    cx.read(|cx| {
+        let m = model.read(cx);
+        assert_eq!(m.selected(), Some("P1"));
+        assert_eq!(m.address_input(), "");
+    });
+
+    model.update(cx, |m, cx| {
+        m.set_address("10.0.0.5:9000".into(), cx);
+        m.connect(cx);
+    });
+    assert_eq!(
+        port.sent(),
+        vec![RuntimeCommand::Connect {
+            target: Target::Address("10.0.0.5:9000".into()),
+            mode: Mode::RemoteControl
+        }]
+    );
+
+    model.update(cx, |m, cx| m.set_address("10.0.0.5:0".into(), cx));
+    cx.read(|cx| assert!(!model.read(cx).can_connect()));
+}
+
+#[gpui_kit::test]
+fn connect_disabled_for_incompatible_peer(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    apply(
+        &model,
+        RuntimeEvent::Peers(vec![
+            peer("OLD", false, false),
+            peer("BUSY", true, true),
+            peer("OK", true, false),
+        ]),
+        cx,
+    );
+    for id in ["OLD", "BUSY", "GONE"] {
+        model.update(cx, |m, cx| {
+            m.select_peer(id.into(), cx);
+            assert!(!m.can_connect(), "{id}");
+            m.connect(cx);
+        });
+    }
+    assert!(port.sent().is_empty());
+    model.update(cx, |m, cx| m.select_peer("OK".into(), cx));
+    cx.read(|cx| assert!(model.read(cx).can_connect()));
+}
+
+#[gpui_kit::test]
+fn file_session_opens_files_on_both_sides_and_notifier_on_target(cx: &mut TestAppContext) {
+    let (_, requester_side) = setup(cx, || true);
+    let intents = apply(&requester_side, started(Mode::FileTransfer, true), cx);
+    assert_eq!(intents, vec![WindowIntent::OpenFiles]);
+
+    let (_, target_side) = setup(cx, || true);
+    let intents = apply(&target_side, started(Mode::FileTransfer, false), cx);
+    assert_eq!(
+        intents,
+        vec![
+            WindowIntent::OpenFiles,
+            WindowIntent::OpenNotifier(Mode::FileTransfer)
+        ]
+    );
+    cx.read(|cx| {
+        assert_eq!(
+            target_side.read(cx).session().map(|s| s.view()),
+            Some(SessionView::Files)
+        );
+    });
+
+    let (_, viewer) = setup(cx, || true);
+    let intents = apply(&viewer, started(Mode::RemoteControl, true), cx);
+    assert_eq!(intents, vec![WindowIntent::OpenViewer]);
+}
+
+#[gpui_kit::test]
+fn session_end_closes_windows(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    apply(&model, started(Mode::FileTransfer, true), cx);
+    apply(
+        &model,
+        RuntimeEvent::File(controlify_app::runtime::FileUpdate::Queued {
+            id: 1,
+            name: "a.txt".into(),
+            size: 10,
+            outgoing: true,
+        }),
+        cx,
+    );
+    apply(&model, RuntimeEvent::ClipboardActive(true), cx);
+    let intents = apply(&model, RuntimeEvent::SessionEnded { by_peer: true }, cx);
+    assert_eq!(intents, vec![WindowIntent::CloseSessionWindows]);
+    cx.read(|cx| {
+        let m = model.read(cx);
+        assert!(m.session().is_none());
+        assert!(m.files().is_empty());
+        assert!(!m.clipboard_active());
+    });
+    // No session: ending it again sends nothing.
+    model.update(cx, |m, cx| m.end_session(cx));
+    assert!(port.sent().is_empty());
+}
+
+#[gpui_kit::test]
+fn file_updates_for_unknown_ids_are_ignored(cx: &mut TestAppContext) {
+    use controlify_app::runtime::FileUpdate;
+    let (_, model) = setup(cx, || true);
+    apply(&model, started(Mode::FileTransfer, true), cx);
+    // A refused offer: Cancelled without Queued.
+    apply(
+        &model,
+        RuntimeEvent::File(FileUpdate::Cancelled { id: 9 }),
+        cx,
+    );
+    apply(
+        &model,
+        RuntimeEvent::File(FileUpdate::Queued {
+            id: 1,
+            name: "a.txt".into(),
+            size: 10,
+            outgoing: true,
+        }),
+        cx,
+    );
+    apply(
+        &model,
+        RuntimeEvent::File(FileUpdate::Progress { id: 1, done: 4 }),
+        cx,
+    );
+    apply(
+        &model,
+        RuntimeEvent::File(FileUpdate::Progress { id: 2, done: 4 }),
+        cx,
+    );
+    cx.read(|cx| {
+        let files = model.read(cx).files();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].id(), 1);
+        assert_eq!(files[0].done(), 4);
+    });
+}
+
+#[gpui_kit::test]
+fn frame_ready_keeps_one_image(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    port.frames.borrow_mut().extend([frame(1), frame(2)]);
+    apply(&model, RuntimeEvent::FrameReady, cx);
+    let first = cx.read(|cx| model.read(cx).frame().cloned().expect("first frame"));
+    apply(&model, RuntimeEvent::FrameReady, cx);
+    let second = cx.read(|cx| model.read(cx).frame().cloned().expect("second frame"));
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert_eq!(
+        Arc::strong_count(&first),
+        1,
+        "model let go of the old frame"
+    );
+    assert_eq!(Arc::strong_count(&second), 2, "model holds exactly one");
+    drop(first);
+    // An empty slot keeps the current frame.
+    apply(&model, RuntimeEvent::FrameReady, cx);
+    cx.read(|cx| assert!(Arc::ptr_eq(model.read(cx).frame().unwrap(), &second)));
+}
+
+#[gpui_kit::test]
+fn closing_a_session_window_ends_the_session(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    let intents = apply(&model, started(Mode::RemoteControl, true), cx);
+    cx.update(|cx| WindowManager::execute(intents, &model, cx));
+    cx.run_until_parked();
+    let windows = cx.windows();
+    assert_eq!(windows.len(), 1);
+
+    assert!(VisualTestContext::from_window(windows[0], cx).simulate_close());
+    assert_eq!(port.sent(), vec![RuntimeCommand::EndSession]);
+
+    let intents = apply(&model, RuntimeEvent::SessionEnded { by_peer: false }, cx);
+    cx.update(|cx| WindowManager::execute(intents, &model, cx));
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn window_opened_after_session_end_closes_itself(cx: &mut TestAppContext) {
+    let (_, model) = setup(cx, || true);
+    let intents = apply(&model, started(Mode::FileTransfer, false), cx);
+    cx.update(|cx| WindowManager::execute(intents, &model, cx));
+    // The session ends before the windows finish opening.
+    let intents = apply(&model, RuntimeEvent::SessionEnded { by_peer: true }, cx);
+    cx.update(|cx| WindowManager::execute(intents, &model, cx));
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn settings_window_opens_once(cx: &mut TestAppContext) {
+    let (_, model) = setup(cx, || true);
+    cx.update(|cx| WindowManager::execute(vec![WindowIntent::OpenSettings], &model, cx));
+    cx.run_until_parked();
+    cx.update(|cx| WindowManager::execute(vec![WindowIntent::OpenSettings], &model, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+}
