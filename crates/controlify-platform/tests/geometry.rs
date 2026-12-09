@@ -61,3 +61,24 @@ fn virtual_desk_maps_corners() {
     assert_eq!(virtual_desk_abs(-1920, 0, &desk), (0, 0));
     assert_eq!(virtual_desk_abs(1919, 1079, &desk), (65535, 65535));
 }
+
+#[test]
+fn scale_rect_to_physical() {
+    use controlify_platform::geometry::scale_rect;
+    let logical = Rect {
+        x: -960,
+        y: 0,
+        width: 960,
+        height: 540,
+    };
+    assert_eq!(
+        scale_rect(logical, 2.0),
+        Rect {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080
+        }
+    );
+    assert_eq!(scale_rect(logical, 1.0), logical);
+}

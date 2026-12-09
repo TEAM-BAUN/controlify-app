@@ -45,6 +45,18 @@ impl Letterbox {
     }
 }
 
+/// Scales a logical rectangle to physical pixels (Linux HiDPI: xcap reports
+/// logical geometry, XTest injects physical pixels).
+pub fn scale_rect(rect: Rect, scale: f32) -> Rect {
+    let s = |v: f32| (v * scale).round();
+    Rect {
+        x: s(rect.x as f32) as i32,
+        y: s(rect.y as f32) as i32,
+        width: s(rect.width as f32) as u32,
+        height: s(rect.height as f32) as u32,
+    }
+}
+
 /// Maps normalized coordinates into `rect`. Non-finite input is rejected,
 /// out-of-range input is clamped to the monitor edge.
 pub fn denormalize(rect: &Rect, x: f32, y: f32) -> Option<(i32, i32)> {

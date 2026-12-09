@@ -245,3 +245,49 @@ fn stop_releases_shift() {
     });
     input.stop();
 }
+
+#[test]
+fn stop_skips_queued_input() {
+    use controlify_platform::input::InputThread;
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone, Default)]
+    struct Slow(Recording);
+    impl InputBackend for Slow {
+        fn move_to(&mut self, x: i32, y: i32) -> Result<(), PlatformError> {
+            self.0.move_to(x, y)
+        }
+        fn button(&mut self, b: Button, down: bool) -> Result<(), PlatformError> {
+            self.0.button(b, down)
+        }
+        fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), PlatformError> {
+            self.0.scroll(dx, dy)
+        }
+        fn key(&mut self, code: u16, down: bool) -> Result<(), PlatformError> {
+            std::thread::sleep(Duration::from_millis(50));
+            self.0.key(code, down)
+        }
+    }
+
+    let slow = Slow::default();
+    let rec = slow.0.clone();
+    let input = InputThread::start_with(move || Ok(slow), vec![monitor7()]).unwrap();
+    for _ in 0..50 {
+        input.send(Msg::Key {
+            hid_usage: KEY_A,
+            down: true,
+        });
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    let start = Instant::now();
+    input.stop();
+    assert!(
+        start.elapsed() < Duration::from_millis(300),
+        "{:?}",
+        start.elapsed()
+    );
+    let calls = rec.take();
+    let a = os_key(KEY_A).unwrap();
+    assert!(calls.len() <= 4, "{} calls after stop", calls.len());
+    assert_eq!(calls.last(), Some(&Call::Key(a, false)));
+}

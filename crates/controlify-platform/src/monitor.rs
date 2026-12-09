@@ -1,7 +1,8 @@
 //! Monitor list and screen capture.
 //!
 //! macOS and Windows stream through xcap's recorder (ScreenCaptureKit /
-//! DXGI), which delivers a frame only when the screen changes; Linux polls
+//! Windows Graphics Capture), which delivers a frame only when the screen
+//! changes and goes silent (it does not fail) when its display disappears; Linux polls
 //! `capture_image`. Plan 2 Task 1 measured `capture_image` at 37 ms per
 //! Retina frame on macOS, too slow for 30 fps.
 
@@ -9,7 +10,7 @@ use controlify_net::msg::MonitorInfo;
 
 use crate::PlatformError;
 use crate::frame::Frame;
-use crate::geometry::Rect;
+use crate::geometry::{Rect, scale_rect};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use crate::quality::FRAME_INTERVAL;
 
@@ -19,7 +20,7 @@ pub struct Monitor {
     pub id: u32,
     pub name: String,
     /// Bounds in the space the input injector uses on this OS: macOS points,
-    /// Windows physical pixels (per-monitor DPI aware), X11 pixels.
+    /// Windows physical pixels (per-monitor DPI aware), X11 physical pixels.
     pub input_rect: Rect,
     /// Size of the frames the capture delivers for this monitor.
     pub pixel_size: (u32, u32),
@@ -45,6 +46,8 @@ pub trait Capture {
     /// The newest frame of `monitor`, or `None` if nothing changed within one
     /// frame period. `NoMonitor` if the id is unknown.
     fn grab(&mut self, monitor: u32) -> Result<Option<Frame>, PlatformError>;
+    /// Drops any running capture so the next `grab` starts a fresh one.
+    fn reset(&mut self) {}
 }
 
 fn capture_err(e: xcap::XCapError) -> PlatformError {
@@ -52,30 +55,24 @@ fn capture_err(e: xcap::XCapError) -> PlatformError {
 }
 
 fn describe(m: &xcap::Monitor) -> Result<Monitor, PlatformError> {
-    let (width, height) = (
-        m.width().map_err(capture_err)?,
-        m.height().map_err(capture_err)?,
-    );
-    // xcap reports Linux geometry in logical pixels but captures physical ones.
-    let pixel_size = if cfg!(target_os = "linux") {
-        let scale = m.scale_factor().map_err(capture_err)?;
-        (
-            (width as f32 * scale).round() as u32,
-            (height as f32 * scale).round() as u32,
-        )
+    let reported = Rect {
+        x: m.x().map_err(capture_err)?,
+        y: m.y().map_err(capture_err)?,
+        width: m.width().map_err(capture_err)?,
+        height: m.height().map_err(capture_err)?,
+    };
+    // xcap reports Linux geometry in logical pixels; capture and XTest use
+    // physical ones.
+    let input_rect = if cfg!(target_os = "linux") {
+        scale_rect(reported, m.scale_factor().map_err(capture_err)?)
     } else {
-        (width, height)
+        reported
     };
     Ok(Monitor {
         id: m.id().map_err(capture_err)?,
         name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
-        input_rect: Rect {
-            x: m.x().map_err(capture_err)?,
-            y: m.y().map_err(capture_err)?,
-            width,
-            height,
-        },
-        pixel_size,
+        input_rect,
+        pixel_size: (input_rect.width, input_rect.height),
         primary: m.is_primary().map_err(capture_err)?,
     })
 }
@@ -173,12 +170,23 @@ impl Capture for XcapCapture {
             }
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => {
-                // The stream ends when its display goes away; report that as NoMonitor.
+                // xcap usually goes silent instead (the streamer checks); if the
+                // stream does end, report a vanished display as NoMonitor.
                 self.recording = None;
                 self.monitors = list_with_handles()?;
                 self.handle(monitor)?;
                 Err(PlatformError::Capture("capture stream stopped".into()))
             }
+        }
+    }
+
+    fn reset(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.recording = None;
+        }
+        if let Ok(monitors) = list_with_handles() {
+            self.monitors = monitors;
         }
     }
 

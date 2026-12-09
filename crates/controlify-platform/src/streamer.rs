@@ -5,7 +5,7 @@
 //! has and no frame is encoded only to be replaced. How long it waited drives
 //! the adaptive quality.
 
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,27 @@ use crate::quality::{FRAME_INTERVAL, QualityController, QualitySetting};
 /// Frames wider than this are halved before encoding (Windows captures 4K
 /// monitors at native size; Plan 2 Task 1 measured ~45 ms to encode 4K).
 pub const MAX_STREAM_WIDTH: u32 = 2560;
+
+/// After this long without a frame the monitor list is checked: xcap's
+/// recorders go silent, not fail, when their display disappears.
+pub const SILENCE_CHECK: Duration = Duration::from_secs(1);
+/// After this long without a frame the capture is rebuilt (Windows loses
+/// duplication on UAC, lock screen or mode changes; a still screen also
+/// lands here, and rebuilding costs one unchanged frame).
+pub const RESTART_AFTER: Duration = Duration::from_secs(3);
+/// Wait between attempts once capture keeps failing.
+pub const ERROR_BACKOFF: Duration = Duration::from_secs(1);
+const ERRORS_BEFORE_BACKOFF: u32 = 3;
+
+/// What the app hears from the streamer thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamerEvent {
+    /// The monitor list, at start and whenever it changes; the app passes it
+    /// to the input thread.
+    Monitors(Vec<Monitor>),
+    /// Streaming stopped for good (no capture, no monitors).
+    Failed(PlatformError),
+}
 
 enum Command {
     Select(u32),
@@ -41,6 +62,7 @@ impl FrameStreamer {
         make_capture: F,
         monitor: Option<u32>,
         setting: QualitySetting,
+        on_event: impl FnMut(StreamerEvent) + Send + 'static,
     ) -> FrameStreamer
     where
         C: Capture,
@@ -48,8 +70,12 @@ impl FrameStreamer {
     {
         let (commands, rx) = mpsc::channel();
         let thread = thread::spawn(move || {
-            if let Ok(capture) = make_capture() {
-                Loop::new(session, capture, rx, setting).run(monitor);
+            let mut on_event = on_event;
+            match make_capture() {
+                Ok(capture) => {
+                    Loop::new(session, capture, rx, setting, Box::new(on_event)).run(monitor)
+                }
+                Err(e) => on_event(StreamerEvent::Failed(e)),
             }
         });
         FrameStreamer {
@@ -94,6 +120,7 @@ struct Loop<C> {
     monitors: Vec<Monitor>,
     current: u32,
     last: Option<Frame>,
+    on_event: Box<dyn FnMut(StreamerEvent) + Send>,
 }
 
 /// Why the loop ends.
@@ -105,6 +132,7 @@ impl<C: Capture> Loop<C> {
         capture: C,
         commands: Receiver<Command>,
         setting: QualitySetting,
+        on_event: Box<dyn FnMut(StreamerEvent) + Send>,
     ) -> Self {
         Loop {
             session,
@@ -114,6 +142,7 @@ impl<C: Capture> Loop<C> {
             monitors: Vec::new(),
             current: 0,
             last: None,
+            on_event,
         }
     }
 
@@ -122,6 +151,9 @@ impl<C: Capture> Loop<C> {
             return;
         }
         let mut next_tick = Instant::now();
+        let mut last_frame = Instant::now();
+        let mut last_check = Instant::now();
+        let mut errors = 0;
         loop {
             if self.handle_commands().is_err() {
                 return;
@@ -138,38 +170,120 @@ impl<C: Capture> Loop<C> {
             }
             next_tick = Instant::now().max(next_tick) + FRAME_INTERVAL;
 
-            match self.capture.grab(self.current) {
+            let result = match self.capture.grab(self.current) {
                 Ok(Some(frame)) => {
-                    if self.send_frame(frame).is_err() {
-                        return;
+                    errors = 0;
+                    last_frame = Instant::now();
+                    last_check = last_frame;
+                    self.send_frame(frame)
+                }
+                Ok(None) => {
+                    errors = 0;
+                    self.on_silence(&mut last_frame, &mut last_check)
+                }
+                Err(PlatformError::NoMonitor(_)) => self.announce(None),
+                Err(_) => {
+                    errors += 1;
+                    if errors < ERRORS_BEFORE_BACKOFF {
+                        Ok(())
+                    } else {
+                        self.recover().and_then(|()| self.idle(ERROR_BACKOFF))
                     }
                 }
-                Ok(None) => {}
-                Err(PlatformError::NoMonitor(_)) => {
-                    if self.announce(None).is_err() {
-                        return;
-                    }
-                }
-                // A transient capture error: try again next tick.
-                Err(_) => {}
+            };
+            if result.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// No new frame: every `SILENCE_CHECK` see whether the monitor is gone;
+    /// after `RESTART_AFTER` rebuild the capture.
+    fn on_silence(
+        &mut self,
+        last_frame: &mut Instant,
+        last_check: &mut Instant,
+    ) -> Result<(), Stop> {
+        if last_check.elapsed() < SILENCE_CHECK {
+            return Ok(());
+        }
+        *last_check = Instant::now();
+        if !self.current_listed()? {
+            *last_frame = Instant::now();
+            return self.announce(None);
+        }
+        if last_frame.elapsed() >= RESTART_AFTER {
+            *last_frame = Instant::now();
+            self.capture.reset();
+        }
+        Ok(())
+    }
+
+    /// Repeated capture errors: fall back if the monitor is gone, otherwise
+    /// rebuild the capture.
+    fn recover(&mut self) -> Result<(), Stop> {
+        if !self.current_listed()? {
+            return self.announce(None);
+        }
+        self.capture.reset();
+        Ok(())
+    }
+
+    /// Whether the current monitor is still connected. A changed list
+    /// (plugged in, rearranged) is announced, keeping the current monitor.
+    fn current_listed(&mut self) -> Result<bool, Stop> {
+        let monitors = match self.capture.monitors() {
+            Ok(m) => m,
+            Err(e) => return self.fail(e),
+        };
+        let listed = monitors.iter().any(|m| m.id == self.current);
+        if listed && monitors != self.monitors {
+            self.announce(Some(self.current))?;
+        }
+        Ok(listed)
+    }
+
+    fn fail<T>(&mut self, e: PlatformError) -> Result<T, Stop> {
+        (self.on_event)(StreamerEvent::Failed(e));
+        Err(Stop)
+    }
+
+    /// Sleeps for `d` while still answering commands.
+    fn idle(&mut self, d: Duration) -> Result<(), Stop> {
+        let deadline = Instant::now() + d;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            match self.commands.recv_timeout(left) {
+                Ok(cmd) => self.apply(cmd)?,
+                Err(RecvTimeoutError::Timeout) => return Ok(()),
+                Err(RecvTimeoutError::Disconnected) => return Err(Stop),
             }
         }
     }
 
     /// Re-lists monitors, picks `wanted` or the primary and sends `Monitors`.
     fn announce(&mut self, wanted: Option<u32>) -> Result<(), Stop> {
-        self.monitors = self.capture.monitors().map_err(|_| Stop)?;
-        let primary = self
+        self.monitors = match self.capture.monitors() {
+            Ok(m) => m,
+            Err(e) => return self.fail(e),
+        };
+        let Some(primary) = self
             .monitors
             .iter()
             .find(|m| m.primary)
             .or(self.monitors.first())
-            .ok_or(Stop)?
-            .id;
+        else {
+            return self.fail(PlatformError::Capture("no monitors".into()));
+        };
+        let primary = primary.id;
         self.current = wanted
             .filter(|id| self.monitors.iter().any(|m| m.id == *id))
             .unwrap_or(primary);
         self.last = None;
+        (self.on_event)(StreamerEvent::Monitors(self.monitors.clone()));
         let infos = self.monitors.iter().map(Monitor::info).collect();
         self.session.send(Msg::Monitors(infos)).map_err(|_| Stop)
     }
@@ -177,15 +291,23 @@ impl<C: Capture> Loop<C> {
     fn handle_commands(&mut self) -> Result<(), Stop> {
         loop {
             match self.commands.try_recv() {
-                Ok(Command::Select(id)) => {
-                    self.current = id;
-                    self.last = None;
-                }
-                Ok(Command::Quality(s)) => self.quality = QualityController::new(s),
-                Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return Err(Stop),
+                Ok(cmd) => self.apply(cmd)?,
+                Err(TryRecvError::Disconnected) => return Err(Stop),
                 Err(TryRecvError::Empty) => return Ok(()),
             }
         }
+    }
+
+    fn apply(&mut self, cmd: Command) -> Result<(), Stop> {
+        match cmd {
+            Command::Select(id) => {
+                self.current = id;
+                self.last = None;
+            }
+            Command::Quality(s) => self.quality = QualityController::new(s),
+            Command::Stop => return Err(Stop),
+        }
+        Ok(())
     }
 
     /// Waits until no frame is queued, in frame-period slices so a stop

@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -15,7 +17,7 @@ use controlify_platform::geometry::Rect;
 use controlify_platform::jpeg::decode;
 use controlify_platform::monitor::{Capture, Monitor};
 use controlify_platform::quality::QualitySetting;
-use controlify_platform::streamer::FrameStreamer;
+use controlify_platform::streamer::{FrameStreamer, RESTART_AFTER, StreamerEvent};
 
 const WAIT: Duration = Duration::from_secs(3);
 
@@ -53,9 +55,35 @@ fn frame_for(id: u32) -> Frame {
     }
 }
 
-/// Monitors 1 (primary) and 2; ids in `gone` behave as unplugged.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// Frames for every listed monitor.
+    Normal,
+    /// Never a frame, like an idle or dead recorder.
+    Silent,
+    /// Every grab fails.
+    Failing,
+}
+
+/// Monitors 1 (primary) and 2; ids in `gone` are unplugged. Unplugged ids
+/// answer `NoMonitor` in Normal mode and nothing in Silent mode (real xcap).
+#[derive(Clone)]
 struct FakeCapture {
     gone: Arc<Mutex<HashSet<u32>>>,
+    mode: Arc<Mutex<Mode>>,
+    grabs: Arc<AtomicUsize>,
+    resets: Arc<AtomicUsize>,
+}
+
+impl FakeCapture {
+    fn new() -> Self {
+        FakeCapture {
+            gone: Arc::default(),
+            mode: Arc::new(Mutex::new(Mode::Normal)),
+            grabs: Arc::default(),
+            resets: Arc::default(),
+        }
+    }
 }
 
 impl Capture for FakeCapture {
@@ -68,10 +96,24 @@ impl Capture for FakeCapture {
     }
 
     fn grab(&mut self, id: u32) -> Result<Option<Frame>, PlatformError> {
+        self.grabs.fetch_add(1, Ordering::SeqCst);
+        let mode = *self.mode.lock().unwrap();
+        match mode {
+            Mode::Failing => return Err(PlatformError::Capture("broken".into())),
+            Mode::Silent => {
+                thread::sleep(Duration::from_millis(33));
+                return Ok(None);
+            }
+            Mode::Normal => {}
+        }
         if id > 2 || self.gone.lock().unwrap().contains(&id) {
             return Err(PlatformError::NoMonitor(id));
         }
         Ok(Some(frame_for(id)))
+    }
+
+    fn reset(&mut self) {
+        self.resets.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -79,27 +121,36 @@ struct Rig {
     streamer: FrameStreamer,
     peer: Session,
     events: Receiver<SessionEvent>,
-    gone: Arc<Mutex<HashSet<u32>>>,
+    fake: FakeCapture,
+    app: Receiver<StreamerEvent>,
 }
 
-fn rig() -> Rig {
+fn rig_with(fake: FakeCapture) -> Rig {
     let (a, b) = channels();
     let (local, _local_events) = Session::from_channel(a);
     let (peer, events) = Session::from_channel(b);
-    let gone = Arc::new(Mutex::new(HashSet::new()));
-    let g = gone.clone();
+    let f = fake.clone();
+    let (app_tx, app) = mpsc::channel();
     let streamer = FrameStreamer::start(
         local,
-        move || Ok(FakeCapture { gone: g }),
+        move || Ok(f),
         None,
         QualitySetting::Auto,
+        move |e| {
+            let _ = app_tx.send(e);
+        },
     );
     Rig {
         streamer,
         peer,
         events,
-        gone,
+        fake,
+        app,
     }
+}
+
+fn rig() -> Rig {
+    rig_with(FakeCapture::new())
 }
 
 fn next(rx: &Receiver<SessionEvent>) -> Msg {
@@ -178,7 +229,7 @@ fn unplugged_monitor_falls_back() {
     let r = rig();
     r.streamer.select_monitor(2);
     until(&r.events, |m| matches!(m, Msg::Frame { monitor: 2, .. }));
-    r.gone.lock().unwrap().insert(2);
+    r.fake.gone.lock().unwrap().insert(2);
     match until(&r.events, |m| matches!(m, Msg::Monitors(_))) {
         Msg::Monitors(list) => assert_eq!(list, vec![monitor(1, true).info()]),
         _ => unreachable!(),
@@ -195,4 +246,88 @@ fn stops_on_session_close() {
     let start = Instant::now();
     r.streamer.stop();
     assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn silent_unplug_falls_back() {
+    let r = rig();
+    r.streamer.select_monitor(2);
+    until(&r.events, |m| matches!(m, Msg::Frame { monitor: 2, .. }));
+    *r.fake.mode.lock().unwrap() = Mode::Silent;
+    r.fake.gone.lock().unwrap().insert(2);
+    match until(&r.events, |m| matches!(m, Msg::Monitors(_))) {
+        Msg::Monitors(list) => assert_eq!(list, vec![monitor(1, true).info()]),
+        _ => unreachable!(),
+    }
+    *r.fake.mode.lock().unwrap() = Mode::Normal;
+    until(&r.events, |m| matches!(m, Msg::Frame { monitor: 1, .. }));
+    r.streamer.stop();
+}
+
+#[test]
+fn stalled_capture_is_reset() {
+    let fake = FakeCapture::new();
+    *fake.mode.lock().unwrap() = Mode::Silent;
+    let r = rig_with(fake);
+    thread::sleep(RESTART_AFTER + Duration::from_millis(700));
+    assert!(r.fake.resets.load(Ordering::SeqCst) >= 1);
+    r.streamer.stop();
+}
+
+#[test]
+fn errors_back_off() {
+    let fake = FakeCapture::new();
+    *fake.mode.lock().unwrap() = Mode::Failing;
+    let r = rig_with(fake);
+    thread::sleep(Duration::from_millis(1500));
+    let grabs = r.fake.grabs.load(Ordering::SeqCst);
+    assert!(grabs <= 6, "{grabs} grabs in 1.5 s");
+    let start = Instant::now();
+    r.streamer.stop();
+    assert!(start.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn app_learns_monitors() {
+    let r = rig();
+    match r.app.recv_timeout(WAIT).unwrap() {
+        StreamerEvent::Monitors(list) => {
+            assert_eq!(list, vec![monitor(1, true), monitor(2, false)])
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    r.streamer.select_monitor(2);
+    until(&r.events, |m| matches!(m, Msg::Frame { monitor: 2, .. }));
+    r.fake.gone.lock().unwrap().insert(2);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let StreamerEvent::Monitors(list) = r.app.recv_timeout(WAIT).unwrap()
+            && list == vec![monitor(1, true)]
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    r.streamer.stop();
+}
+
+#[test]
+fn capture_failure_reported() {
+    let (a, _b) = channels();
+    let (local, _events) = Session::from_channel(a);
+    let (app_tx, app) = mpsc::channel();
+    let streamer = FrameStreamer::start(
+        local,
+        || Err::<FakeCapture, _>(PlatformError::Capture("denied".into())),
+        None,
+        QualitySetting::Auto,
+        move |e| {
+            let _ = app_tx.send(e);
+        },
+    );
+    match app.recv_timeout(WAIT).unwrap() {
+        StreamerEvent::Failed(e) => assert_eq!(e, PlatformError::Capture("denied".into())),
+        other => panic!("unexpected {other:?}"),
+    }
+    streamer.stop();
 }

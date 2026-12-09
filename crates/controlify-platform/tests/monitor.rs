@@ -62,3 +62,22 @@ fn unknown_monitor_is_error() {
         Err(PlatformError::NoMonitor(u32::MAX))
     );
 }
+
+#[test]
+#[ignore = "needs a display and Screen Recording permission"]
+fn reset_restarts_capture() {
+    let primary = list().unwrap().into_iter().find(|m| m.primary).unwrap();
+    let mut capture = XcapCapture::new().unwrap();
+    assert!(
+        (0..60)
+            .find_map(|_| capture.grab(primary.id).unwrap())
+            .is_some()
+    );
+    capture.reset();
+    // A fresh recorder sends the current screen even when nothing changes.
+    assert!(
+        (0..60)
+            .find_map(|_| capture.grab(primary.id).unwrap())
+            .is_some()
+    );
+}

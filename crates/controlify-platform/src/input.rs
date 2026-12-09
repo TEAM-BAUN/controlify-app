@@ -310,15 +310,27 @@ enum InputCommand {
 /// Owns the OS input object on its own thread (enigo is not `Send`).
 pub struct InputThread {
     commands: std::sync::mpsc::Sender<InputCommand>,
+    /// Set on stop so queued input is dropped, not replayed after the session.
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl InputThread {
     pub fn start(monitors: Vec<Monitor>) -> Result<InputThread, PlatformError> {
+        Self::start_with(EnigoBackend::new, monitors)
+    }
+
+    /// Like [`InputThread::start`] with another backend, built on the thread.
+    pub fn start_with<B: InputBackend + 'static>(
+        make_backend: impl FnOnce() -> Result<B, PlatformError> + Send + 'static,
+        monitors: Vec<Monitor>,
+    ) -> Result<InputThread, PlatformError> {
         let (commands, rx) = std::sync::mpsc::channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_seen = stopped.clone();
         let thread = std::thread::spawn(move || {
-            let backend = match EnigoBackend::new() {
+            let backend = match make_backend() {
                 Ok(b) => {
                     let _ = ready_tx.send(Ok(()));
                     b
@@ -331,6 +343,9 @@ impl InputThread {
             let mut injector = Injector::new(backend, monitors);
             let mut reported = std::collections::HashSet::new();
             while let Ok(cmd) = rx.recv() {
+                if stop_seen.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
                 match cmd {
                     InputCommand::Apply(msg) => {
                         if let Err(e) = injector.apply(&msg)
@@ -354,6 +369,7 @@ impl InputThread {
         }
         Ok(InputThread {
             commands,
+            stopped,
             thread: Some(thread),
         })
     }
@@ -372,6 +388,8 @@ impl InputThread {
     }
 
     fn shutdown(&mut self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = self.commands.send(InputCommand::Stop);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
