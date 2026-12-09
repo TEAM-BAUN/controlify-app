@@ -10,6 +10,7 @@ use controlify_app::runtime::{
     PlatformHooks, Runtime, RuntimeCommand, RuntimeEvent, RuntimeOptions, Timing,
 };
 use controlify_net::identity::{Identity, device_id};
+use controlify_net::msg::Quality;
 use tempfile::TempDir;
 
 /// Generous bound for events that must arrive.
@@ -52,6 +53,7 @@ impl TestPeer {
             discovery: false,
             platform: PlatformHooks::disabled(),
             timing: short_timing(),
+            quality: Quality::Auto,
         };
         edit(&mut opts);
         let (tx, events) = mpsc::channel();

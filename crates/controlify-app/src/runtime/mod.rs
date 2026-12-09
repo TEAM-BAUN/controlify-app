@@ -8,6 +8,7 @@
 //! `recv_timeout`.
 
 mod connect;
+mod remote;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -21,15 +22,19 @@ use std::time::{Duration, Instant};
 use controlify_net::discovery::{Announce, Discovery, PeerInfo, PeerStatus};
 use controlify_net::identity::{Identity, device_id};
 use controlify_net::listener::{DEFAULT_PORT, Incoming, Listener};
-use controlify_net::msg::{Mode, Msg, PROTO_VERSION, Quality};
+use controlify_net::msg::{Mode, MonitorInfo, Msg, PROTO_VERSION, Quality, ViewOnlyReason};
 use controlify_net::session::{Session, SessionEvent};
 use controlify_platform::PlatformError;
-use controlify_platform::input::InputBackend;
-use controlify_platform::monitor::Capture;
+use controlify_platform::input::{EnigoBackend, InputBackend};
+use controlify_platform::jpeg::Bgra;
+use controlify_platform::monitor::{Capture, XcapCapture};
+use controlify_platform::permissions::capabilities;
+use controlify_platform::streamer::StreamerEvent;
 
 use crate::sanitize::{display_name, os_name};
 use crate::visibility::{DECLINE_IGNORE, DeclineList, RECEIVE_WINDOW, Visibility};
 use connect::State;
+use remote::{FrameMailbox, FrameSlot, Remote};
 
 /// Every duration the runtime waits for; tests shorten them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +82,16 @@ impl PlatformHooks {
             clipboard: false,
         }
     }
+
+    /// The real screen, input and clipboard of this machine.
+    pub fn real() -> PlatformHooks {
+        PlatformHooks {
+            capture: Arc::new(|| Ok(Box::new(XcapCapture::new()?) as Box<dyn Capture>)),
+            input: Arc::new(|| Ok(Box::new(EnigoBackend::new()?) as Box<dyn InputBackend>)),
+            can_inject: capabilities().input,
+            clipboard: true,
+        }
+    }
 }
 
 pub struct RuntimeOptions {
@@ -87,6 +102,8 @@ pub struct RuntimeOptions {
     pub discovery: bool,
     pub platform: PlatformHooks,
     pub timing: Timing,
+    /// Image quality the viewer asks for; `Config::quality` in production.
+    pub quality: Quality,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -184,6 +201,17 @@ pub enum RuntimeEvent {
     SessionEnded {
         by_peer: bool,
     },
+    /// Viewer: a decoded frame waits in `Runtime::take_frame`. Sent only when
+    /// the slot was empty, so frames never pile up as events.
+    FrameReady,
+    /// Viewer: the target's monitors.
+    Monitors(Vec<MonitorInfo>),
+    /// Viewer: why the target accepts no input (`None` = it does again).
+    ViewOnly(Option<ViewOnlyReason>),
+    /// Clipboard sync runs for this session.
+    ClipboardActive(bool),
+    /// Target: the screen cannot be captured.
+    StreamFailed(String),
 }
 
 /// Handle to the coordinator thread. Send `Shutdown` to stop it; dropping
@@ -191,6 +219,7 @@ pub enum RuntimeEvent {
 #[derive(Clone)]
 pub struct Runtime {
     tx: Sender<Input>,
+    frame: FrameSlot,
 }
 
 impl Runtime {
@@ -200,14 +229,21 @@ impl Runtime {
     ) -> io::Result<Runtime> {
         let (tx, rx) = mpsc::channel();
         let coordinator = Coordinator::new(opts, Box::new(on_event), tx.clone())?;
+        let frame = coordinator.frame_slot.clone();
         thread::Builder::new()
             .name("controlify-runtime".into())
             .spawn(move || coordinator.run(&rx))?;
-        Ok(Runtime { tx })
+        Ok(Runtime { tx, frame })
     }
 
     pub fn send(&self, cmd: RuntimeCommand) {
         let _ = self.tx.send(Input::Command(cmd));
+    }
+
+    /// The newest decoded frame, emptying the slot (the next frame then
+    /// gives a new `FrameReady`).
+    pub fn take_frame(&self) -> Option<Bgra> {
+        self.frame.lock().unwrap().take()
     }
 }
 
@@ -226,6 +262,13 @@ enum Input {
     Session {
         generation: u64,
         event: SessionEvent,
+    },
+    Streamer {
+        generation: u64,
+        event: StreamerEvent,
+    },
+    FrameReady {
+        generation: u64,
     },
 }
 
@@ -246,6 +289,10 @@ struct Coordinator {
     discovery: Option<Discovery>,
     announced_port: u16,
     peers: BTreeMap<String, PeerInfo>,
+    /// Exists while a remote-control session is active.
+    remote: Option<Remote>,
+    frames: Arc<FrameMailbox>,
+    frame_slot: FrameSlot,
 }
 
 impl Coordinator {
@@ -268,6 +315,9 @@ impl Coordinator {
             discovery: None,
             announced_port: DEFAULT_PORT,
             peers: BTreeMap::new(),
+            remote: None,
+            frames: Arc::default(),
+            frame_slot: Arc::default(),
         };
         if c.opts.discovery {
             c.discovery = Some(c.start_discovery()?);
@@ -331,6 +381,16 @@ impl Coordinator {
                     self.on_session_event(event);
                 }
             }
+            Input::Streamer { generation, event } => {
+                if self.state.generation() == Some(generation) {
+                    self.on_streamer(event);
+                }
+            }
+            Input::FrameReady { generation } => {
+                if self.state.generation() == Some(generation) {
+                    self.emit(RuntimeEvent::FrameReady);
+                }
+            }
         }
     }
 
@@ -349,12 +409,11 @@ impl Coordinator {
             RuntimeCommand::CancelOutgoing => self.cancel_outgoing(),
             RuntimeCommand::Answer { request, accept } => self.answer(request, accept),
             RuntimeCommand::EndSession => self.end_session_locally(),
-            // Remote control (Task 8) and file transfer (Task 9).
-            RuntimeCommand::Input(_)
+            cmd @ (RuntimeCommand::Input(_)
             | RuntimeCommand::SetViewOnly(_)
-            | RuntimeCommand::SetQuality(_)
-            | RuntimeCommand::SendFiles(_)
-            | RuntimeCommand::CancelFile(_) => {}
+            | RuntimeCommand::SetQuality(_)) => self.remote_command(cmd),
+            // File transfer (Task 9).
+            RuntimeCommand::SendFiles(_) | RuntimeCommand::CancelFile(_) => {}
             RuntimeCommand::Shutdown => unreachable!("handled by run"),
         }
     }
@@ -489,6 +548,8 @@ impl Coordinator {
     }
 
     fn shutdown(mut self) {
+        // Releases keys held by the peer before the app quits.
+        self.stop_remote();
         if let Some(session) = self.state.session() {
             session.close();
         }

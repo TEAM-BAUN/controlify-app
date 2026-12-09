@@ -140,7 +140,11 @@ impl Coordinator {
             answer_by: None,
         });
 
-        let (tx, identity) = (self.tx.clone(), self.opts.identity.clone());
+        let (tx, identity, frames) = (
+            self.tx.clone(),
+            self.opts.identity.clone(),
+            self.frames.clone(),
+        );
         let request = Msg::Request {
             mode,
             device_name: self.opts.device_name.clone(),
@@ -178,6 +182,16 @@ impl Coordinator {
             }
             // Same thread, same channel: events always follow `Connected`.
             for event in events {
+                // Frames skip the unbounded coordinator channel once the
+                // decoder runs; before that they go on (and close the
+                // session if they come before the answer).
+                let event = match event {
+                    SessionEvent::Msg(Msg::Frame { data, .. }) if frames.accepts(generation) => {
+                        frames.put(generation, data);
+                        continue;
+                    }
+                    event => event,
+                };
                 if tx.send(Input::Session { generation, event }).is_err() {
                     return;
                 }
@@ -285,11 +299,15 @@ impl Coordinator {
                 session,
             });
             self.visibility.session_started();
+            let remote = mode == Mode::RemoteControl;
             self.emit(RuntimeEvent::SessionStarted {
                 mode,
                 initiator: false,
                 peer: from,
             });
+            if remote {
+                self.start_remote(false);
+            }
         } else {
             reply(&session, Some(RejectReason::Declined));
             session.close();
@@ -325,11 +343,16 @@ impl Coordinator {
                     session,
                 });
                 self.visibility.session_started();
-                return self.emit(RuntimeEvent::SessionStarted {
+                let remote = mode == Mode::RemoteControl;
+                self.emit(RuntimeEvent::SessionStarted {
                     mode,
                     initiator: true,
                     peer,
                 });
+                if remote {
+                    self.start_remote(true);
+                }
+                return;
             }
             (
                 State::Outgoing {
@@ -415,7 +438,11 @@ impl Coordinator {
             (State::Active { .. }, SessionEvent::Closed { by_peer }) => {
                 return self.end_session(by_peer);
             }
-            // Remote control (Task 8) and files (Task 9) route `Active` messages.
+            // Files (Task 9) will route `Active` messages here too.
+            (state @ State::Active { .. }, SessionEvent::Msg(msg)) => {
+                self.set_state(state);
+                return self.on_remote_msg(msg);
+            }
             (state, _) => state,
         };
         self.set_state(next);
@@ -446,6 +473,7 @@ impl Coordinator {
     }
 
     fn end_session(&mut self, by_peer: bool) {
+        self.stop_remote();
         self.set_state(State::Idle);
         self.visibility.session_ended();
         self.emit(RuntimeEvent::SessionEnded { by_peer });
