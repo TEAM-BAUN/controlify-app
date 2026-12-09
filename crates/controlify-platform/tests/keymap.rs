@@ -1,5 +1,5 @@
 use controlify_platform::keymap::{
-    HID_LEFT_CTRL, HID_LEFT_GUI, HID_RIGHT_CTRL, HID_RIGHT_GUI, os_key, swap_cmd_ctrl,
+    HID_LEFT_CTRL, HID_LEFT_GUI, HID_RIGHT_CTRL, HID_RIGHT_GUI, hid_from_os, os_key, swap_cmd_ctrl,
 };
 
 #[test]
@@ -58,4 +58,21 @@ fn unknown_usage() {
     if cfg!(target_os = "macos") {
         assert_eq!(os_key(0x66), None);
     }
+}
+
+#[test]
+fn hid_from_os_round_trips() {
+    let mut mapped = 0;
+    for hid in 0x04..=0xE7u16 {
+        if let Some(code) = os_key(hid) {
+            mapped += 1;
+            // Two usages may share a native code; the reverse must then give
+            // a usage that maps to the same code.
+            let back = hid_from_os(code).expect("reverse exists");
+            assert_eq!(os_key(back), Some(code), "hid {hid:#x}");
+        }
+    }
+    assert!(mapped > 100);
+    assert_eq!(hid_from_os(os_key(0x04).unwrap()), Some(0x04));
+    assert_eq!(hid_from_os(os_key(0x4F).unwrap()), Some(0x4F));
 }

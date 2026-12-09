@@ -4,6 +4,7 @@
 pub mod address;
 pub mod config;
 pub mod identity_store;
+pub mod input_tracker;
 pub mod runtime;
 pub mod sanitize;
 pub mod text;

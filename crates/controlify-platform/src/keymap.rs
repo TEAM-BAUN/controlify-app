@@ -1,6 +1,9 @@
 //! USB HID keyboard usages (the wire format) to the build OS's key codes.
 //! The table is Chromium's `keycode_converter_data.inc` via the `keycode` crate.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use keycode::KeyMap;
 
 /// HID keyboard/keypad usage page.
@@ -38,4 +41,20 @@ pub fn os_key(hid: u16) -> Option<u16> {
     } else {
         (map.xkb != 0).then_some(map.xkb)
     }
+}
+
+/// Reverse of [`os_key`]: the HID usage for a native key code from a viewer's
+/// key listener. `None` for codes outside the keyboard usage range.
+pub fn hid_from_os(code: u16) -> Option<u16> {
+    static REVERSE: OnceLock<HashMap<u16, u16>> = OnceLock::new();
+    REVERSE
+        .get_or_init(|| {
+            // Ascending, so the lowest usage wins if two usages share a code.
+            (0x04..=0xE7u16)
+                .rev()
+                .filter_map(|hid| os_key(hid).map(|c| (c, hid)))
+                .collect()
+        })
+        .get(&code)
+        .copied()
 }
