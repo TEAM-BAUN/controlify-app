@@ -113,3 +113,23 @@ fn shutdown_stops_accepting() {
     thread::sleep(Duration::from_millis(200));
     assert!(Session::connect(a, &Identity::generate()).is_err());
 }
+
+#[test]
+fn pending_sessions_bounded() {
+    use controlify_net::listener::MAX_PENDING;
+    // The app never answers: sessions beyond MAX_PENDING are closed at once.
+    let (l, _rx) = Listener::start(Identity::generate()).unwrap();
+    let clients: Vec<_> = (0..MAX_PENDING + 3)
+        .map(|_| Session::connect(addr(&l), &Identity::generate()).unwrap())
+        .collect();
+    let closed = clients
+        .iter()
+        .filter(|(_, rx)| {
+            matches!(
+                rx.recv_timeout(Duration::from_millis(1500)),
+                Ok(SessionEvent::Closed { .. })
+            )
+        })
+        .count();
+    assert_eq!(closed, 3);
+}

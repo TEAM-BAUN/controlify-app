@@ -7,7 +7,7 @@
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,6 +22,8 @@ pub const DEFAULT_PORT: u16 = 54546;
 const HANDSHAKES_PER_SECOND: usize = 10;
 /// Handshakes in flight at once (each is bounded by the 10 s handshake deadline).
 const MAX_IN_FLIGHT: usize = 16;
+/// Sessions handed to the app but not yet taken; extra sessions are closed.
+pub const MAX_PENDING: usize = 4;
 
 pub type Incoming = (Session, Receiver<SessionEvent>);
 
@@ -69,7 +71,7 @@ impl Listener {
             in_flight: AtomicUsize::new(0),
             window: Mutex::new((Instant::now(), 0)),
         });
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(MAX_PENDING);
         let s = shared.clone();
         thread::spawn(move || accept_loop(&s, &socket, &tx));
         Ok((Listener { shared, port }, rx))
@@ -90,7 +92,7 @@ impl Listener {
     }
 }
 
-fn accept_loop(shared: &Arc<Shared>, socket: &TcpListener, tx: &Sender<Incoming>) {
+fn accept_loop(shared: &Arc<Shared>, socket: &TcpListener, tx: &SyncSender<Incoming>) {
     for stream in socket.incoming() {
         if !shared.running.load(Ordering::SeqCst) {
             return;
@@ -115,7 +117,9 @@ fn accept_loop(shared: &Arc<Shared>, socket: &TcpListener, tx: &Sender<Incoming>
                 session.close();
                 return;
             }
-            let _ = tx.send((session, events));
+            if let Err(mpsc::TrySendError::Full((session, _))) = tx.try_send((session, events)) {
+                session.close();
+            }
         });
     }
 }
