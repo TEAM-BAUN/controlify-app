@@ -11,6 +11,7 @@ futures = "0.3.34"
 gethostname = "1.1.0"
 gpui-kit = "0.13"
 image = { version = "0.25", default-features = false }
+keyring = { version = "4.2", features = ["cli"] }
 log = "0.4.35"
 raw-window-handle = "0.6"
 serde = { version = "1.0.230", features = ["derive"] }

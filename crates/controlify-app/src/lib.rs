@@ -2,5 +2,6 @@
 //! `controlify-platform`.
 
 pub mod config;
+pub mod identity_store;
 pub mod text;
 pub mod ui;
