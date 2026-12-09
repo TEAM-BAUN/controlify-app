@@ -6,4 +6,5 @@ pub mod config;
 pub mod identity_store;
 pub mod text;
 pub mod ui;
+pub mod update;
 pub mod visibility;
