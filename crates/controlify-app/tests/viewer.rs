@@ -528,3 +528,56 @@ fn session_quality_pick_survives_model_changes(cx: &mut TestAppContext) {
         .unwrap();
     cx.read(|cx| assert_eq!(header.read(cx).quality(cx), Some(Quality::High)));
 }
+
+/// At the 640 px minimum width, in Turkish, with two monitors, the clipboard
+/// synced and view-only on, End session stays inside the window and no two
+/// toolbar controls overlap.
+#[gpui_kit::test]
+fn toolbar_fits_the_minimum_width(cx: &mut TestAppContext) {
+    let o = open(cx);
+    cx.update(|cx| cx.set_global(I18n(Lang::Tr)));
+    apply(
+        &o.model,
+        RuntimeEvent::Monitors(vec![monitor(7, true), monitor(8, false)]),
+        cx,
+    );
+    apply(&o.model, RuntimeEvent::ClipboardActive(true), cx);
+    apply(
+        &o.model,
+        RuntimeEvent::ViewOnly(Some(ViewOnlyReason::User)),
+        cx,
+    );
+    VisualTestContext::from_window(o.window.into(), cx).simulate_resize(size(px(640.), px(400.)));
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let width = window.viewport_size().width;
+        let end = window.find("end-session").bounds();
+        assert!(
+            end.origin.x >= px(0.) && end.right() <= width,
+            "End session {end:?} outside 0..{width:?}"
+        );
+        let ids = [
+            "peer-name",
+            "session-timer",
+            "view-only",
+            "monitor",
+            "quality",
+            "swap",
+            "clipboard-synced",
+            "end-session",
+        ];
+        let bounds: Vec<_> = ids
+            .iter()
+            .map(|id| (*id, window.find(*id).bounds()))
+            .collect();
+        for (i, (a, ab)) in bounds.iter().enumerate() {
+            assert!(ab.right() <= width, "{a} {ab:?} past {width:?}");
+            for (b, bb) in &bounds[i + 1..] {
+                let apart =
+                    ab.right() <= bb.origin.x + px(0.5) || bb.right() <= ab.origin.x + px(0.5);
+                assert!(apart, "{a} {ab:?} overlaps {b} {bb:?}");
+            }
+        }
+    })
+    .unwrap();
+}

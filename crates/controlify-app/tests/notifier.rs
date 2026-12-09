@@ -196,7 +196,12 @@ fn window_fits_its_content(cx: &mut TestAppContext) {
                 window.render_frame(cx);
                 let height = window.bounds().size.height;
                 let bottom = window.find("end-session").bounds().bottom();
-                assert_eq!(height - bottom, px(16.), "{lang:?} {caps:?}");
+                // Within half a pixel: text metrics and rounding differ by platform.
+                let gap = height - bottom;
+                assert!(
+                    (gap - px(16.)).abs() <= px(0.5),
+                    "{lang:?} {caps:?}: {gap:?}"
+                );
                 assert!(
                     estimate >= height,
                     "{lang:?} {caps:?}: {estimate:?} < {height:?}"

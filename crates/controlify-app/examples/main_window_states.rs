@@ -12,7 +12,8 @@
 //!
 //! The viewer over a synthetic 2560×1600 frame: `13:364` (two monitors,
 //! clipboard synced), `13:420` (view only, the target cannot inject, a Linux
-//! peer) and `19:877` (view only, stopped by the other side).
+//! peer) and `19:877` (view only, stopped by the other side). Add `narrow`
+//! to resize the viewer to its 640 px minimum width once it is open.
 //!
 //! The session notifier on the controlled side: `13:469` (remote control
 //! with the Windows note, forced on every OS), `19:876` (remote control with
@@ -89,7 +90,7 @@ fn monitor(id: u32, width: u32, height: u32, primary: bool) -> MonitorInfo {
 }
 
 /// Opens the viewer through the real `WindowManager` path.
-fn open_viewer(model: &gpui_kit::Entity<AppModel>, state: &str, cx: &mut App) {
+fn open_viewer(model: &gpui_kit::Entity<AppModel>, state: &str, narrow: bool, cx: &mut App) {
     let linux = state == "13:420";
     let mut intents = Vec::new();
     model.update(cx, |m, cx| {
@@ -123,6 +124,22 @@ fn open_viewer(model: &gpui_kit::Entity<AppModel>, state: &str, cx: &mut App) {
         m.apply(RuntimeEvent::FrameReady, &mut intents, cx);
     });
     WindowManager::execute(intents, model, cx);
+    if narrow {
+        // Windows open asynchronously; resize once the viewer exists.
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            cx.update(|cx| {
+                for handle in cx.windows() {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.resize(size(px(640.), px(800.)));
+                    });
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 /// Opens only the notifier for a session where this side is the target.
@@ -261,6 +278,7 @@ fn main() {
     } else {
         Lang::En
     };
+    let narrow = args.iter().any(|a| a == "narrow");
     let mode = if args.iter().any(|a| a == "files") {
         Mode::FileTransfer
     } else {
@@ -340,7 +358,7 @@ fn main() {
                 ..TitleBar::window_options()
             };
             if viewer {
-                open_viewer(&model, &state, cx);
+                open_viewer(&model, &state, narrow, cx);
                 return;
             }
             if notifier {

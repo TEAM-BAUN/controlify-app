@@ -9,6 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme, Icon, IndexPath, Sizable as _, StyledExt as _, TITLE_BAR_HEIGHT, TitleBar, h_flex,
     v_flex,
@@ -184,6 +185,12 @@ pub fn session_title_bar(model: &Entity<AppModel>, title: String, cx: &App) -> T
         )
 }
 
+/// Below this window width the swap switch, the clipboard state and the
+/// View only tag drop their text (a tooltip keeps it), Quality drops its
+/// prefix, the dividers go and the gaps tighten, so End session fits at the
+/// 640 px minimum in every language.
+const COMPACT_TOOLBAR_BELOW: Pixels = px(1100.);
+
 /// Title bar plus the 48 px toolbar.
 fn header_height() -> Pixels {
     TITLE_BAR_HEIGHT + px(48.)
@@ -341,7 +348,14 @@ impl ViewerHeader {
         )
     }
 
-    fn render_toolbar(&self, name: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The peer name and the Display select shrink first; every other
+    /// control keeps its size, so End session is always reachable.
+    fn render_toolbar(
+        &self,
+        name: &str,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let model = self.model.read(cx);
         let theme = cx.theme();
         let view_only = model.view_only().is_some();
@@ -351,7 +365,7 @@ impl ViewerHeader {
         let swap = self.swap;
         let divider = || div().flex_none().w(px(1.)).h_5().bg(theme.border);
         h_flex()
-            .gap_3()
+            .map(|this| if compact { this.gap_2() } else { this.gap_3() })
             .flex_none()
             .h_12()
             .px_3()
@@ -359,16 +373,23 @@ impl ViewerHeader {
             .border_b_1()
             .border_color(theme.border)
             .child(
+                // Grows to push the controls right; shrinks with the Display
+                // select, and inside it only the name gives way.
                 h_flex()
+                    .flex_grow_1()
                     .min_w_0()
                     .gap_2()
                     .child(
                         Icon::new(IconName::Monitor)
                             .size_4()
+                            .flex_none()
                             .text_color(theme.muted_foreground),
                     )
                     .child(
                         div()
+                            .id("peer-name")
+                            .test_support()
+                            .min_w_0()
                             .text_sm()
                             .font_medium()
                             .truncate()
@@ -377,6 +398,8 @@ impl ViewerHeader {
                     .when_some(elapsed, |this, elapsed| {
                         this.child(
                             h_flex()
+                                .id("session-timer")
+                                .test_support()
                                 .flex_none()
                                 .gap_1()
                                 .text_color(theme.muted_foreground)
@@ -385,21 +408,28 @@ impl ViewerHeader {
                         )
                     })
                     .when(view_only, |this| {
+                        let label = t(cx, Text::ViewOnly);
                         this.child(
-                            div().id("view-only").test_support().flex_none().child(
-                                chip(theme.muted, theme.muted_foreground)
-                                    .child(Icon::new(IconName::Eye).xsmall())
-                                    .child(t(cx, Text::ViewOnly)),
-                            ),
+                            div()
+                                .id("view-only")
+                                .test_support()
+                                .flex_none()
+                                .aria_label(label)
+                                .when(compact, |this| this.tooltip(tooltip(label)))
+                                .child(
+                                    chip(theme.muted, theme.muted_foreground)
+                                        .child(Icon::new(IconName::Eye).xsmall())
+                                        .when(!compact, |this| this.child(label)),
+                                ),
                         )
                     }),
             )
-            .child(div().flex_1())
             // `Select`'s own width styles its trigger; its root fills the
-            // parent, so a sized box keeps it from taking the whole row.
+            // parent, so a sized box keeps it from taking the whole row. The
+            // Display box shrinks to `min_w` well before the peer name does.
             .when(self.monitors.len() > 1, |this| {
                 this.child(
-                    div().flex_none().w(px(212.)).child(
+                    div().flex_shrink(8.).min_w(px(96.)).w(px(212.)).child(
                         Select::new(&self.monitor_select)
                             .id("monitor")
                             .accessibility_label(t(cx, Text::Display)),
@@ -407,19 +437,34 @@ impl ViewerHeader {
                 )
             })
             .child(
-                div().flex_none().w(px(140.)).child(
-                    Select::new(&self.quality_select)
-                        .id("quality")
-                        .title_prefix(format!("{}: ", t(cx, Text::Quality)))
-                        .accessibility_label(t(cx, Text::Quality)),
-                ),
+                div()
+                    .flex_none()
+                    .w(px(if compact { 112. } else { 140. }))
+                    .child(
+                        Select::new(&self.quality_select)
+                            .id("quality")
+                            .when(!compact, |this| {
+                                this.title_prefix(format!("{}: ", t(cx, Text::Quality)))
+                            })
+                            .accessibility_label(t(cx, Text::Quality)),
+                    ),
             )
-            .when(!unsupported || clipboard, |this| this.child(divider()))
+            .when(!compact && (!unsupported || clipboard), |this| {
+                this.child(divider())
+            })
             .when(!unsupported, |this| {
                 this.child(
                     Switch::new("swap")
+                        .flex_none()
                         .checked(swap)
-                        .label(t(cx, Text::MapCmdToCtrl))
+                        .map(|this| {
+                            let label = t(cx, Text::MapCmdToCtrl);
+                            if compact {
+                                this.accessibility_label(label).tooltip(label)
+                            } else {
+                                this.label(label)
+                            }
+                        })
                         .text_xs()
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                             this.swap = *on;
@@ -429,11 +474,14 @@ impl ViewerHeader {
                 )
             })
             .when(clipboard, |this| {
+                let label = t(cx, Text::ClipboardSynced);
                 this.child(
                     h_flex()
                         .id("clipboard-synced")
                         .test_support()
                         .flex_none()
+                        .aria_label(label)
+                        .when(compact, |this| this.tooltip(tooltip(label)))
                         .gap_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
@@ -442,12 +490,13 @@ impl ViewerHeader {
                                 .size_4()
                                 .text_color(theme.success),
                         )
-                        .child(t(cx, Text::ClipboardSynced)),
+                        .when(!compact, |this| this.child(label)),
                 )
             })
-            .child(divider())
+            .when(!compact, |this| this.child(divider()))
             .child(
                 Button::new("end-session")
+                    .flex_none()
                     .danger()
                     .label(t(cx, Text::EndSession))
                     .on_click(cx.listener(|this, _, _, cx| this.end_session(cx))),
@@ -455,9 +504,17 @@ impl ViewerHeader {
     }
 }
 
+/// A plain-text tooltip for an element that shows only an icon.
+fn tooltip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView {
+    move |window, cx| Tooltip::new(text).build(window, cx)
+}
+
 impl Render for ViewerHeader {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        // The header is cached, but a cached view renders again when its
+        // bounds change, so a resize reaches this.
+        let compact = window.viewport_size().width < COMPACT_TOOLBAR_BELOW;
         // The window outlives its session until `SessionEnded` closes it.
         let name = self
             .model
@@ -469,7 +526,7 @@ impl Render for ViewerHeader {
             .w_full()
             .flex_none()
             .child(self.render_title_bar(&name, cx))
-            .child(self.render_toolbar(&name, cx))
+            .child(self.render_toolbar(&name, compact, cx))
     }
 }
 
