@@ -40,6 +40,22 @@ pub trait InputBackend {
     fn key(&mut self, os_key: u16, down: bool) -> Result<(), PlatformError>;
 }
 
+/// Lets the app pick the backend at runtime (real or fake).
+impl InputBackend for Box<dyn InputBackend> {
+    fn move_to(&mut self, x: i32, y: i32) -> Result<(), PlatformError> {
+        (**self).move_to(x, y)
+    }
+    fn button(&mut self, b: Button, down: bool) -> Result<(), PlatformError> {
+        (**self).button(b, down)
+    }
+    fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), PlatformError> {
+        (**self).scroll(dx, dy)
+    }
+    fn key(&mut self, os_key: u16, down: bool) -> Result<(), PlatformError> {
+        (**self).key(os_key, down)
+    }
+}
+
 pub struct Injector<B: InputBackend> {
     backend: B,
     monitors: Vec<Monitor>,
@@ -304,6 +320,7 @@ mod win {
 enum InputCommand {
     Apply(Msg),
     Monitors(Vec<Monitor>),
+    Release,
     Stop,
 }
 
@@ -355,6 +372,7 @@ impl InputThread {
                         }
                     }
                     InputCommand::Monitors(m) => injector.set_monitors(m),
+                    InputCommand::Release => injector.release_all(),
                     InputCommand::Stop => break,
                 }
             }
@@ -380,6 +398,11 @@ impl InputThread {
 
     pub fn set_monitors(&self, monitors: Vec<Monitor>) {
         let _ = self.commands.send(InputCommand::Monitors(monitors));
+    }
+
+    /// Releases held keys and buttons; the thread keeps running.
+    pub fn release(&self) {
+        let _ = self.commands.send(InputCommand::Release);
     }
 
     /// Releases held input and joins the thread.

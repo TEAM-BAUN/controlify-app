@@ -291,3 +291,32 @@ fn stop_skips_queued_input() {
     assert!(calls.len() <= 4, "{} calls after stop", calls.len());
     assert_eq!(calls.last(), Some(&Call::Key(a, false)));
 }
+
+#[test]
+fn release_frees_held_input_and_keeps_running() {
+    use controlify_platform::input::InputThread;
+    use std::time::{Duration, Instant};
+
+    let rec = Recording::default();
+    let backend = rec.clone();
+    let input = InputThread::start_with(move || Ok(backend), vec![monitor7()]).unwrap();
+    let a_down = Msg::Key {
+        hid_usage: KEY_A,
+        down: true,
+    };
+    input.send(a_down.clone());
+    input.release();
+    input.send(a_down);
+    let a = os_key(KEY_A).unwrap();
+    let expected = vec![Call::Key(a, true), Call::Key(a, false), Call::Key(a, true)];
+    // `stop` drops queued input, so wait until the thread applied it.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rec.0.lock().unwrap().len() < expected.len() {
+        assert!(Instant::now() < deadline, "{:?}", rec.0.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    input.stop();
+    let mut all = expected;
+    all.push(Call::Key(a, false));
+    assert_eq!(rec.take(), all);
+}

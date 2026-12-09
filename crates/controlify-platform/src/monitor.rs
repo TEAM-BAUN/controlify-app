@@ -50,6 +50,19 @@ pub trait Capture {
     fn reset(&mut self) {}
 }
 
+/// Lets the app pick the capture at runtime (real or fake).
+impl Capture for Box<dyn Capture> {
+    fn monitors(&mut self) -> Result<Vec<Monitor>, PlatformError> {
+        (**self).monitors()
+    }
+    fn grab(&mut self, monitor: u32) -> Result<Option<Frame>, PlatformError> {
+        (**self).grab(monitor)
+    }
+    fn reset(&mut self) {
+        (**self).reset()
+    }
+}
+
 fn capture_err(e: xcap::XCapError) -> PlatformError {
     PlatformError::Capture(e.to_string())
 }
