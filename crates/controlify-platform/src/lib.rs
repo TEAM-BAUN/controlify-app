@@ -10,6 +10,7 @@ pub mod keymap;
 pub mod monitor;
 pub mod permissions;
 pub mod quality;
+pub mod rawkeys;
 pub mod streamer;
 
 /// Errors from the operating system glue and the frame codec.
@@ -29,4 +30,6 @@ pub enum PlatformError {
     Clipboard(String),
     #[error("no monitor with id {0}")]
     NoMonitor(u32),
+    #[error("not supported here: {0}")]
+    Unsupported(String),
 }
