@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::Duration;
 
-use controlify_net::file::{FileEvent, FileSink, send_file};
+use controlify_net::file::{FileEvent, FileSink, is_unsafe_char, send_file};
 use controlify_net::identity::Identity;
 use controlify_net::msg::Msg;
 use controlify_net::secure::{handshake_initiator, handshake_responder};
@@ -228,6 +228,47 @@ fn unsafe_characters_cleaned() {
         "{} bytes",
         long.len()
     );
+}
+
+#[test]
+fn bidi_and_invisible_characters_stripped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    // The shown name (`Started`) and the saved name must match.
+    assert_eq!(
+        sink.handle(&offer(1, "a\u{202E}gpj.exe", 1)),
+        Some(FileEvent::Started {
+            id: 1,
+            name: "agpj.exe".into(),
+            size: 1
+        })
+    );
+    sink.handle(&data(1, b"x"));
+    sink.handle(&Msg::FileEnd { id: 1 });
+    assert_eq!(names(dir.path()), vec!["agpj.exe"]);
+    // Arabic letter mark and LRM/RLM reorder text as well.
+    assert_eq!(
+        saved_name(&mut sink, 2, "b\u{061C}c\u{200E}d\u{200F}.txt"),
+        "bcd.txt"
+    );
+    // A name made only of invisible characters falls back.
+    assert_eq!(
+        saved_name(&mut sink, 3, "\u{200B}\u{FEFF}\u{061C}"),
+        "received-file"
+    );
+}
+
+#[test]
+fn unsafe_char_predicate() {
+    for c in [
+        '\u{0}', '\u{1F}', '\u{7F}', '\u{9B}', '\u{200B}', '\u{200F}', '\u{202A}', '\u{202E}',
+        '\u{2066}', '\u{2069}', '\u{061C}', '\u{FEFF}',
+    ] {
+        assert!(is_unsafe_char(c), "{c:?}");
+    }
+    for c in ['a', 'ğ', ' ', '.', '\u{2010}', '\u{2065}', '\u{202F}'] {
+        assert!(!is_unsafe_char(c), "{c:?}");
+    }
 }
 
 #[test]

@@ -1,20 +1,17 @@
 //! Cleans peer-supplied names before they reach any event or screen.
 
+use controlify_net::file::is_unsafe_char;
+
 use crate::config::clean_device_name;
 
 /// Shown when a peer's name is empty after cleaning.
 pub const UNKNOWN_DEVICE: &str = "Unknown device";
 
-/// Strips control, bidi override/isolate and zero-width characters (a peer
-/// could otherwise make "Allow" read backwards), trims and caps at 64 bytes.
+/// Strips `is_unsafe_char` characters (a peer could otherwise make "Allow"
+/// read backwards), trims and caps at 64 bytes.
 pub fn display_name(raw: &str) -> String {
-    let kept: String = raw.chars().filter(|&c| !hidden(c)).collect();
+    let kept: String = raw.chars().filter(|&c| !is_unsafe_char(c)).collect();
     clean_device_name(&kept).unwrap_or_else(|| UNKNOWN_DEVICE.to_owned())
-}
-
-fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200B}'..='\u{200D}' | '\u{FEFF}')
 }
 
 /// Maps a peer's `os` to the values the UI knows.
@@ -43,6 +40,11 @@ mod tests {
             .flat_map(|c| [c, 'x'])
             .collect();
         assert_eq!(display_name(&raw), "x".repeat(9));
+    }
+
+    #[test]
+    fn strips_direction_marks() {
+        assert_eq!(display_name("a\u{200E}b\u{200F}c\u{061C}d"), "abcd");
     }
 
     #[test]

@@ -109,9 +109,20 @@ const RESERVED: [&str; 22] = [
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-/// Characters that hide or reorder text (bidi overrides, zero-width marks).
-fn is_format_char(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+/// Characters a peer could use to hide or reorder text: controls,
+/// zero-width and direction marks, bidi embeddings, overrides and isolates,
+/// the Arabic letter mark and the BOM. Stripped from every peer-supplied
+/// name (file names here, device names in the app).
+pub fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{061C}'
+                | '\u{FEFF}'
+        )
 }
 
 /// Makes a peer-supplied name safe on every OS: final path component only,
@@ -124,7 +135,7 @@ fn clean_name(name: &str) -> String {
         .unwrap_or_default();
     let mut cleaned: String = base
         .chars()
-        .filter(|c| !c.is_control() && !is_format_char(*c))
+        .filter(|&c| !is_unsafe_char(c))
         .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
         .collect();
     cleaned.truncate(cleaned.trim_end_matches(['.', ' ']).len());
