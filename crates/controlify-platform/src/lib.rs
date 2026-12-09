@@ -6,6 +6,7 @@ pub mod geometry;
 pub mod jpeg;
 pub mod monitor;
 pub mod quality;
+pub mod streamer;
 
 /// Errors from the operating system glue and the frame codec.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
