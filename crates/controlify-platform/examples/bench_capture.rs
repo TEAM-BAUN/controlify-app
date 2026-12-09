@@ -5,7 +5,9 @@
 use std::time::{Duration, Instant};
 
 use jpeg_encoder::{ColorType, Encoder};
-use xcap::{Monitor, OutputSize, VideoRecorderOptions};
+use xcap::Monitor;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use xcap::{OutputSize, VideoRecorderOptions};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
@@ -106,6 +108,13 @@ fn main() {
     println!("half+encode q70: {}", stats(enc_half));
     println!("decode BGRA    : {}", stats(dec));
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    stream(primary);
+}
+
+// xcap's recorder with options exists on macOS and Windows only; Linux polls.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn stream(primary: &Monitor) {
     // Streaming path: ScreenCaptureKit / DXGI scale to logical size on the GPU.
     let opts = VideoRecorderOptions::default()
         .fps(30)
