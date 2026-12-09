@@ -122,7 +122,6 @@ fn identity_is_stable_across_loads() {
 #[ignore = "touches the real OS keyring"]
 fn real_keyring_round_trip() {
     use controlify_app::identity_store::KeyringStore;
-    let _ = keyring::use_native_store(cfg!(target_os = "linux"));
     let store = KeyringStore::with_user("identity-test");
     let secret = [7u8; 32];
     store.set(&secret).unwrap();

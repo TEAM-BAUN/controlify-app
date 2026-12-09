@@ -75,6 +75,7 @@ pub fn load_identity(store: &dyn SecretStore, key_file: &Path) -> io::Result<Ide
             if let Ok(private) = <[u8; 32]>::try_from(secret) {
                 return Ok(Identity::from_private(private));
             }
+            log::warn!("keyring secret has wrong length, replacing it");
         }
         Ok(None) => {}
         Err(e) => {
