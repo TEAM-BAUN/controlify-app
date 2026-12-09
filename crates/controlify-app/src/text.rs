@@ -96,6 +96,7 @@ pub enum Text {
     ChooseFiles,
     /// `{name}`
     ReceivedFrom,
+    /// `{path}`
     SavedToHint,
     ShowInFolder,
     PermissionsTitle,
@@ -158,6 +159,19 @@ pub enum Text {
     ViewOnlyNoInput,
     ElevatedWindowsNote,
     WaylandViewOnlyNote,
+    FileQueued,
+    FileSent,
+    FileReceived,
+    FileCancelled,
+    FileFailed,
+    /// `{done}`, `{total}`
+    DoneOfTotal,
+    /// `{rate}`
+    PerSecond,
+    OneFile,
+    /// `{n}`
+    FileCount,
+    FoldersNotSent,
 }
 
 impl Text {
@@ -277,6 +291,16 @@ impl Text {
         Text::ViewOnlyNoInput,
         Text::ElevatedWindowsNote,
         Text::WaylandViewOnlyNote,
+        Text::FileQueued,
+        Text::FileSent,
+        Text::FileReceived,
+        Text::FileCancelled,
+        Text::FileFailed,
+        Text::DoneOfTotal,
+        Text::PerSecond,
+        Text::OneFile,
+        Text::FileCount,
+        Text::FoldersNotSent,
     ];
 }
 
@@ -360,10 +384,10 @@ fn en(t: Text) -> &'static str {
         Text::LeftOfTotal => "{left} of {total} left",
         Text::DropFiles => "Drop files here to send",
         Text::DropFilesHint => "Any type, any size. Several files at once.",
-        Text::ChooseFiles => "Choose files",
+        Text::ChooseFiles => "Choose files…",
         Text::ReceivedFrom => "Received from {name}",
         Text::SavedToHint => {
-            "Saved to ~/Downloads. If a name is taken, a number is added (report-1.pdf)."
+            "Saved to {path}. If a name is taken, a number is added (report-1.pdf)."
         }
         Text::ShowInFolder => "Show in folder",
         Text::PermissionsTitle => "Let Controlify share and control this Mac",
@@ -445,6 +469,16 @@ fn en(t: Text) -> &'static str {
         }
         Text::ElevatedWindowsNote => "Input can't reach windows running as administrator.",
         Text::WaylandViewOnlyNote => "Wayland: they can see your screen but can't control it.",
+        Text::FileQueued => "Queued",
+        Text::FileSent => "Sent",
+        Text::FileReceived => "Received",
+        Text::FileCancelled => "Cancelled",
+        Text::FileFailed => "Failed",
+        Text::DoneOfTotal => "{done} of {total}",
+        Text::PerSecond => "{rate}/s",
+        Text::OneFile => "1 file",
+        Text::FileCount => "{n} files",
+        Text::FoldersNotSent => "Folders can't be sent. Drop the files inside instead.",
     }
 }
 
@@ -532,10 +566,10 @@ fn tr(t: Text) -> &'static str {
         Text::LeftOfTotal => "{total} içinden {left} kaldı",
         Text::DropFiles => "Göndermek için dosyaları buraya bırakın",
         Text::DropFilesHint => "Her tür, her boyut. Aynı anda birden çok dosya.",
-        Text::ChooseFiles => "Dosya seç",
+        Text::ChooseFiles => "Dosya seç…",
         Text::ReceivedFrom => "{name} cihazından alınanlar",
         Text::SavedToHint => {
-            "~/Downloads klasörüne kaydedilir. Ad kullanılıyorsa sonuna numara eklenir (report-1.pdf)."
+            "{path} klasörüne kaydedilir. Ad kullanılıyorsa sonuna numara eklenir (report-1.pdf)."
         }
         Text::ShowInFolder => "Klasörde göster",
         Text::PermissionsTitle => "Controlify bu Mac'i paylaşabilsin ve kontrol edebilsin",
@@ -615,6 +649,16 @@ fn tr(t: Text) -> &'static str {
         }
         Text::ElevatedWindowsNote => "Yönetici olarak çalışan pencerelere girdi ulaşamaz.",
         Text::WaylandViewOnlyNote => "Wayland: ekranınızı görebilirler ama kontrol edemezler.",
+        Text::FileQueued => "Sırada",
+        Text::FileSent => "Gönderildi",
+        Text::FileReceived => "Alındı",
+        Text::FileCancelled => "İptal edildi",
+        Text::FileFailed => "Başarısız",
+        Text::DoneOfTotal => "{done} / {total}",
+        Text::PerSecond => "{rate}/sn",
+        Text::OneFile => "1 dosya",
+        Text::FileCount => "{n} dosya",
+        Text::FoldersNotSent => "Klasörler gönderilemez. İçindeki dosyaları bırakın.",
     }
 }
 

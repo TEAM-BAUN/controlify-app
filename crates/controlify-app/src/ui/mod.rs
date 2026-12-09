@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod bridge;
+pub mod file_window;
 pub mod main_window;
 pub mod model;
 pub mod notifier;
@@ -23,6 +24,7 @@ use gpui_kit::{
 };
 
 use crate::text::{Text, t};
+use file_window::FileWindow;
 use model::{AppModel, WindowIntent};
 use notifier::{NotifierWindow, notifier_height};
 use viewer::ViewerWindow;
@@ -63,14 +65,20 @@ impl WindowManager {
                         |model, window, cx| cx.new(|cx| ViewerWindow::new(model, window, cx)),
                     )
                 }
-                WindowIntent::OpenFiles => placeholder(
-                    Slot::Session,
-                    Text::FileTransfer,
-                    size(px(1000.), px(700.)),
-                    WindowKind::Normal,
-                    model,
-                    cx,
-                ),
+                WindowIntent::OpenFiles => {
+                    let options = WindowOptions {
+                        window_min_size: Some(size(px(720.), px(480.))),
+                        ..TitleBar::window_options()
+                    };
+                    open(
+                        Slot::Session,
+                        options,
+                        size(px(1000.), px(700.)),
+                        model,
+                        cx,
+                        |model, window, cx| cx.new(|cx| FileWindow::new(model, window, cx)),
+                    )
+                }
                 WindowIntent::OpenNotifier(mode) => {
                     let height = notifier_height(&mode, model.read(cx).capabilities());
                     let options = WindowOptions {
@@ -130,8 +138,8 @@ impl WindowManager {
     }
 }
 
-/// shortcut: windows other than the viewer and the notifier are
-/// placeholders until Tasks 17–18 replace them.
+/// shortcut: the permissions and settings windows are placeholders until
+/// Task 18 replaces them.
 fn placeholder(
     slot: Slot,
     label: Text,

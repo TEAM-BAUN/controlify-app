@@ -17,12 +17,19 @@
 //! The session notifier on the controlled side: `13:469` (remote control
 //! with the Windows note, forced on every OS), `19:876` (remote control with
 //! this machine's own capabilities) and `13:498` (file transfer).
+//!
+//! The file transfer window `14:441` with synthetic rows: sending (live
+//! progress and rate), queued, sent, cancelled; receiving (live), received
+//! twice (Show in folder), failed.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use controlify_app::config::Config;
-use controlify_app::runtime::{Failure, PeerView, Requester, RuntimeCommand, RuntimeEvent};
+use controlify_app::runtime::{
+    Failure, FileUpdate, PeerView, Requester, RuntimeCommand, RuntimeEvent,
+};
 use controlify_app::text::{I18n, Lang};
 use controlify_app::ui::WindowManager;
 use controlify_app::ui::assets::{AppAssets, load_fonts};
@@ -140,6 +147,95 @@ fn open_notifier(model: &gpui_kit::Entity<AppModel>, state: &str, cx: &mut App) 
     WindowManager::execute(intents, model, cx);
 }
 
+/// Opens the file window for a session this side started, with sample rows;
+/// the two active rows advance every 100 ms so their rates show.
+fn open_files(model: &gpui_kit::Entity<AppModel>, cx: &mut App) {
+    let mut intents = Vec::new();
+    model.update(cx, |m, cx| {
+        m.apply(
+            RuntimeEvent::SessionStarted {
+                mode: Mode::FileTransfer,
+                initiator: true,
+                peer: Requester {
+                    id: "K7F29QX4".into(),
+                    name: "Mac Studio".into(),
+                    os: "macos".into(),
+                    ip: "192.168.1.30".parse().ok(),
+                },
+            },
+            &mut intents,
+            cx,
+        );
+        let rows: [(u32, &str, u64, bool); 8] = [
+            (1, "Project-backup.zip", 3_400_000_000, true),
+            (3, "photos-2026.tar", 820_000_000, true),
+            (5, "design-system.fig", 96_000_000, true),
+            (7, "screen-recording.mov", 410_000_000, true),
+            (2, "Lecture-07.mp4", 1_800_000_000, false),
+            (4, "Invoice-0412.pdf", 214_000, false),
+            (6, "screenshots.zip", 38_000_000, false),
+            (8, "notes.txt", 2_000, false),
+        ];
+        for (id, name, size, outgoing) in rows {
+            let update = FileUpdate::Queued {
+                id,
+                name: name.into(),
+                size,
+                outgoing,
+            };
+            m.apply(RuntimeEvent::File(update), &mut intents, cx);
+        }
+        let downloads = m.downloads().to_path_buf();
+        let updates = [
+            FileUpdate::Progress {
+                id: 1,
+                done: 1_200_000_000,
+            },
+            FileUpdate::Progress {
+                id: 2,
+                done: 640_000_000,
+            },
+            FileUpdate::Sent { id: 5 },
+            FileUpdate::Cancelled { id: 7 },
+            FileUpdate::Saved {
+                id: 4,
+                path: downloads.join("Invoice-0412.pdf"),
+            },
+            FileUpdate::Saved {
+                id: 6,
+                path: downloads.join("screenshots.zip"),
+            },
+            FileUpdate::Failed {
+                id: 8,
+                error: "disk full".into(),
+            },
+        ];
+        for update in updates {
+            m.apply(RuntimeEvent::File(update), &mut intents, cx);
+        }
+    });
+    WindowManager::execute(intents, model, cx);
+    let model = model.clone();
+    cx.spawn(async move |cx| {
+        let (mut sent, mut received) = (1_200_000_000u64, 640_000_000u64);
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            // 48 MB/s out, 52 MB/s in.
+            sent += 4_800_000;
+            received += 5_200_000;
+            model.update(cx, |m, cx| {
+                for (id, done) in [(1, sent), (2, received)] {
+                    let update = FileUpdate::Progress { id, done };
+                    m.apply(RuntimeEvent::File(update), &mut Vec::new(), cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
 fn peer(id: &str, name: &str, os: &str, busy: bool, compatible: bool) -> PeerView {
     PeerView {
         id: id.into(),
@@ -234,6 +330,10 @@ fn main() {
             }
             if notifier {
                 open_notifier(&model, &state, cx);
+                return;
+            }
+            if state == "14:441" {
+                open_files(&model, cx);
                 return;
             }
             gpui_kit::open_window(options, cx, move |window, cx| {

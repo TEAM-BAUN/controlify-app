@@ -1,7 +1,7 @@
 use std::io;
 use std::rc::Rc;
 
-use controlify_app::config::{Config, clean_device_name, config_dir};
+use controlify_app::config::{Config, clean_device_name, config_dir, downloads_dir};
 use controlify_app::identity_store::{KeyringStore, load_identity};
 use controlify_app::runtime::{PlatformHooks, RuntimeOptions, Timing};
 use controlify_app::text::I18n;
@@ -23,14 +23,11 @@ fn start_runtime(
 ) -> io::Result<(RuntimeBridge, String)> {
     let identity = load_identity(&KeyringStore::new(), &config_dir().join("identity.key"))?;
     let id = device_id(&identity.public());
-    let downloads = dirs::download_dir()
-        .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
-        .unwrap_or_default();
     let opts = RuntimeOptions {
         identity,
         device_name: clean_device_name(&config.device_name)
             .unwrap_or_else(|| "Controlify".to_owned()),
-        downloads,
+        downloads: downloads_dir(),
         discovery: true,
         platform: PlatformHooks::real(),
         timing: Timing::default(),

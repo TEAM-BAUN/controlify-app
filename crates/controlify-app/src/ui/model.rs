@@ -3,8 +3,9 @@
 //! [`RuntimePort`]. Window changes are returned as [`WindowIntent`]s for the
 //! `WindowManager`.
 
+use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,7 +16,7 @@ use controlify_platform::permissions::{Capabilities, capabilities};
 use gpui_kit::{App, AppContext as _, Context, Entity, RenderImage};
 
 use crate::address::parse_address;
-use crate::config::Config;
+use crate::config::{Config, downloads_dir};
 use crate::runtime::{
     Failure, FileUpdate, PeerView, Requester, RuntimeCommand, RuntimeEvent, Target,
 };
@@ -127,6 +128,9 @@ pub struct FileRow {
     outgoing: bool,
     done: u64,
     state: FileState,
+    /// `(when, done)` of the progress updates in the last second, oldest
+    /// first, on the executor's clock.
+    samples: VecDeque<(Instant, u64)>,
 }
 
 impl FileRow {
@@ -154,7 +158,26 @@ impl FileRow {
     pub fn state(&self) -> &FileState {
         &self.state
     }
+
+    /// Bytes per second over the progress updates of the second before
+    /// `now`; `None` without two of them (a stalled transfer has no rate).
+    pub fn rate(&self, now: Instant) -> Option<u64> {
+        let mut recent = self
+            .samples
+            .iter()
+            .filter(|(at, _)| now.saturating_duration_since(*at) <= RATE_WINDOW);
+        let (first_at, first) = recent.next()?;
+        let (last_at, last) = recent.next_back()?;
+        let secs = last_at.saturating_duration_since(*first_at).as_secs_f64();
+        (secs > 0.).then(|| (last.saturating_sub(*first) as f64 / secs) as u64)
+    }
 }
+
+/// The window [`FileRow::rate`] averages over.
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+
+/// Shows a path in the system file manager.
+type RevealPath = Box<dyn Fn(&Path, &mut App)>;
 
 /// Frees a frame from the sprite atlas.
 pub type ImageDrop = Box<dyn Fn(Arc<RenderImage>, &mut App)>;
@@ -213,8 +236,12 @@ pub struct AppModel {
     stream_failed: Option<String>,
     frame_slot: Entity<FrameSlot>,
     files: Vec<FileRow>,
+    /// Where received files are saved (`RuntimeOptions::downloads`).
+    downloads: PathBuf,
     /// Closing the main window calls this; tests observe it.
     quit: Box<dyn Fn(&mut App)>,
+    /// "Show in folder" calls this; tests observe it.
+    reveal: RevealPath,
     /// How long receiving stays on by itself (the countdown's start).
     receive_window: Duration,
 }
@@ -245,7 +272,9 @@ impl AppModel {
                 drop_image: Box::new(|image, cx| cx.drop_image(image, None)),
             }),
             files: Vec::new(),
+            downloads: downloads_dir(),
             quit: Box::new(|cx| cx.quit()),
+            reveal: Box::new(|path, cx| cx.reveal_path(path)),
             receive_window: RECEIVE_WINDOW,
         }
     }
@@ -271,6 +300,12 @@ impl AppModel {
     /// Replaces `cx.quit()` (tests).
     pub fn with_quit(mut self, quit: impl Fn(&mut App) + 'static) -> Self {
         self.quit = Box::new(quit);
+        self
+    }
+
+    /// Replaces `cx.reveal_path` (tests).
+    pub fn with_reveal(mut self, reveal: impl Fn(&Path, &mut App) + 'static) -> Self {
+        self.reveal = Box::new(reveal);
         self
     }
 
@@ -383,12 +418,15 @@ impl AppModel {
             RuntimeEvent::ViewOnly(reason) => self.view_only = reason,
             RuntimeEvent::ClipboardActive(on) => self.clipboard_active = on,
             RuntimeEvent::StreamFailed(error) => self.stream_failed = Some(error),
-            RuntimeEvent::File(update) => self.apply_file(update),
+            RuntimeEvent::File(update) => {
+                let now = cx.background_executor().now();
+                self.apply_file(update, now)
+            }
         }
         cx.notify();
     }
 
-    fn apply_file(&mut self, update: FileUpdate) {
+    fn apply_file(&mut self, update: FileUpdate, now: Instant) {
         if let FileUpdate::Queued {
             id,
             name,
@@ -403,6 +441,7 @@ impl AppModel {
                 outgoing,
                 done: 0,
                 state: FileState::Active,
+                samples: VecDeque::new(),
             });
             return;
         }
@@ -412,7 +451,12 @@ impl AppModel {
         };
         match update {
             FileUpdate::Queued { .. } => {}
-            FileUpdate::Progress { done, .. } => row.done = done,
+            FileUpdate::Progress { done, .. } => {
+                row.done = done;
+                row.samples
+                    .retain(|(at, _)| now.saturating_duration_since(*at) <= RATE_WINDOW);
+                row.samples.push_back((now, done));
+            }
             FileUpdate::Saved { path, .. } => {
                 row.done = row.size;
                 row.state = FileState::Saved(path);
@@ -424,6 +468,30 @@ impl AppModel {
             FileUpdate::Cancelled { .. } => row.state = FileState::Cancelled,
             FileUpdate::Failed { error, .. } => row.state = FileState::Failed(error),
         }
+        if row.state != FileState::Active {
+            row.samples.clear();
+        }
+    }
+
+    /// Sends the regular files among `paths` (dropped or chosen) and returns
+    /// how many were skipped (folders, missing paths).
+    pub fn send_paths(&self, paths: &[PathBuf]) -> usize {
+        let files: Vec<PathBuf> = paths.iter().filter(|p| p.is_file()).cloned().collect();
+        let skipped = paths.len() - files.len();
+        if !files.is_empty() {
+            self.port.send(RuntimeCommand::SendFiles(files));
+        }
+        skipped
+    }
+
+    /// Shows a received file in the system file manager.
+    pub fn reveal(&self, path: &Path, cx: &mut App) {
+        (self.reveal)(path, cx);
+    }
+
+    /// Where received files are saved.
+    pub fn downloads(&self) -> &Path {
+        &self.downloads
     }
 
     pub fn set_receiving(&mut self, on: bool, _cx: &mut Context<Self>) {

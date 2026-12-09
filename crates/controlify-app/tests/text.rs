@@ -119,10 +119,20 @@ fn position(t: Text) -> usize {
         Text::ViewOnlyNoInput => 112,
         Text::ElevatedWindowsNote => 113,
         Text::WaylandViewOnlyNote => 114,
+        Text::FileQueued => 115,
+        Text::FileSent => 116,
+        Text::FileReceived => 117,
+        Text::FileCancelled => 118,
+        Text::FileFailed => 119,
+        Text::DoneOfTotal => 120,
+        Text::PerSecond => 121,
+        Text::OneFile => 122,
+        Text::FileCount => 123,
+        Text::FoldersNotSent => 124,
     }
 }
 
-const VARIANTS: usize = 115;
+const VARIANTS: usize = 125;
 
 #[test]
 fn every_text_nonempty_in_both_langs() {

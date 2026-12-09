@@ -135,6 +135,36 @@ pub struct ViewerHeader {
     _subscriptions: Vec<Subscription>,
 }
 
+/// A session window's title bar: `title` centered, Settings on the right.
+pub fn session_title_bar(model: &Entity<AppModel>, title: String, cx: &App) -> TitleBar {
+    let model = model.clone();
+    TitleBar::new()
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .justify_center()
+                .text_xs()
+                .font_medium()
+                .text_color(cx.theme().muted_foreground)
+                .truncate()
+                .child(title),
+        )
+        .child(
+            div().pr_3().child(
+                Button::new("settings")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Settings)
+                    .tooltip(t(cx, Text::Settings))
+                    .accessibility_label(t(cx, Text::Settings))
+                    .on_click(move |_, _, cx| {
+                        WindowManager::execute(vec![WindowIntent::OpenSettings], &model, cx)
+                    }),
+            ),
+        )
+}
+
 /// Title bar plus the 48 px toolbar.
 fn header_height() -> Pixels {
     TITLE_BAR_HEIGHT + px(48.)
@@ -272,32 +302,11 @@ impl ViewerHeader {
     }
 
     fn render_title_bar(&self, name: &str, cx: &App) -> impl IntoElement {
-        let model = self.model.clone();
-        TitleBar::new()
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .text_xs()
-                    .font_medium()
-                    .text_color(cx.theme().muted_foreground)
-                    .truncate()
-                    .child(format!("{name} — {}", t(cx, Text::RemoteControl))),
-            )
-            .child(
-                div().pr_3().child(
-                    Button::new("settings")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Settings)
-                        .tooltip(t(cx, Text::Settings))
-                        .accessibility_label(t(cx, Text::Settings))
-                        .on_click(move |_, _, cx| {
-                            WindowManager::execute(vec![WindowIntent::OpenSettings], &model, cx)
-                        }),
-                ),
-            )
+        session_title_bar(
+            &self.model,
+            format!("{name} — {}", t(cx, Text::RemoteControl)),
+            cx,
+        )
     }
 
     fn render_toolbar(&self, name: &str, cx: &mut Context<Self>) -> impl IntoElement {

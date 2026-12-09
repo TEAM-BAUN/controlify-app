@@ -91,3 +91,10 @@ pub fn clean_device_name(s: &str) -> Option<String> {
 pub fn config_dir() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("Controlify")
 }
+
+/// Where received files go: the user's Downloads folder.
+pub fn downloads_dir() -> PathBuf {
+    dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+        .unwrap_or_default()
+}
