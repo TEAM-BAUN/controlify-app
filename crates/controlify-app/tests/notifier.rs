@@ -162,3 +162,30 @@ fn alert_follows_the_platform_note(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// The window opens at an estimate and then fits its content, so End session
+/// always sits one padding (16 px) above the bottom edge, wrapped text or not.
+#[gpui_kit::test]
+fn window_fits_its_content(cx: &mut TestAppContext) {
+    let windows = Capabilities {
+        capture: true,
+        input: true,
+        note: Some(Limitation::WindowsElevatedWindows),
+    };
+    for (mode, caps) in [
+        (Mode::RemoteControl, windows),
+        (Mode::RemoteControl, MAC),
+        (Mode::FileTransfer, MAC),
+    ] {
+        let o = open(mode, caps, cx);
+        cx.update_window(o.window.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(o.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let bottom = window.find("end-session").bounds().bottom();
+            assert_eq!(window.bounds().size.height - bottom, px(16.));
+        })
+        .unwrap();
+    }
+}

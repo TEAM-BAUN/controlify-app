@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use controlify_net::msg::Mode;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::dialog::DialogId;
@@ -34,8 +33,9 @@ use crate::text::{I18n, Lang, Text, fill, t};
 use crate::ui::WindowManager;
 use crate::ui::model::{AppModel, Overlay, WindowIntent};
 use crate::ui::request_dialogs::{open_incoming, open_result, open_waiting};
-use crate::ui::theme::MONO_FONT;
+use crate::ui::theme::{MONO_FONT, dim_disabled_primary};
 use crate::ui::widgets::icon_tile::icon_tile;
+use crate::ui::widgets::notice::{NoticeKind, notice};
 use crate::ui::widgets::status_dot::status_dot;
 use crate::update::release_page;
 
@@ -485,16 +485,11 @@ impl MainWindow {
                         };
                         on_mode.update(cx, |m, cx| m.set_mode(mode, cx));
                     })
-                    .child(
-                        Tab::new()
-                            .label(t(cx, Text::RemoteControl))
-                            .icon(IconName::MousePointer2),
-                    )
-                    .child(
-                        Tab::new()
-                            .label(t(cx, Text::FileTransfer))
-                            .icon(IconName::Folder),
-                    ),
+                    .child(mode_tab(
+                        IconName::MousePointer2,
+                        t(cx, Text::RemoteControl),
+                    ))
+                    .child(mode_tab(IconName::Folder, t(cx, Text::FileTransfer))),
             )
             .child(div().flex_1())
             .child(self.render_target(cx))
@@ -503,6 +498,7 @@ impl MainWindow {
                     .primary()
                     .label(t(cx, Text::Connect))
                     .disabled(!model.can_connect())
+                    .when(!model.can_connect(), |b| dim_disabled_primary(b, cx))
                     .on_click(move |_, _, cx| on_connect.update(cx, |m, cx| m.connect(cx))),
             )
     }
@@ -562,12 +558,13 @@ impl Render for MainWindow {
                     .p_6()
                     .gap_6()
                     .when(offline, |this| {
-                        this.child(
-                            div().id("offline").test_support().child(
-                                Alert::error("offline-alert", t(cx, Text::OfflineHint))
-                                    .title(t(cx, Text::OfflineTitle)),
-                            ),
-                        )
+                        this.child(div().id("offline").test_support().child(notice(
+                            "offline-alert",
+                            NoticeKind::Error,
+                            t(cx, Text::OfflineTitle),
+                            Some(t(cx, Text::OfflineHint).into()),
+                            cx,
+                        )))
                     })
                     .child(self.render_this_device(cx))
                     .child(self.render_receive(cx))
@@ -660,6 +657,18 @@ impl ListDelegate for DeviceList {
         let id = peer.id.clone();
         let _ = self.model.update(cx, |m, cx| m.select_peer(id, cx));
     }
+}
+
+/// A mode segment with icon and label (Figma `6:112`). `Tab::icon` makes an
+/// icon-only tab and `Tab::prefix` sits outside the segment's fill, so both
+/// go in as one child; the label stays the tab's accessible name.
+fn mode_tab(icon: IconName, label: &'static str) -> Tab {
+    Tab::new().aria_label(label).child(
+        h_flex()
+            .gap_2()
+            .child(Icon::new(icon).size_4())
+            .child(label),
+    )
 }
 
 fn selectable(peer: &PeerView) -> bool {

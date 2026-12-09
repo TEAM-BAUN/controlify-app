@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use controlify_net::msg::{MonitorInfo, Msg, Quality, ViewOnlyReason};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
@@ -27,6 +26,7 @@ use crate::ui::main_window::chip;
 use crate::ui::model::{AppModel, WindowIntent};
 use crate::ui::remote_surface::RemoteSurface;
 use crate::ui::theme::MONO_FONT;
+use crate::ui::widgets::notice::{NoticeKind, notice};
 
 #[derive(Clone)]
 struct MonitorItem {
@@ -115,15 +115,15 @@ impl ViewerWindow {
         &self.header
     }
 
-    /// An Alert in the band under the toolbar (Figma "Notice").
-    fn notice(id: &'static str, alert: Alert) -> impl IntoElement {
+    /// A notice in the band under the toolbar (Figma "Notice").
+    fn notice_band(id: &'static str, notice: impl IntoElement) -> impl IntoElement {
         div()
             .id(id)
             .test_support()
             .flex_none()
             .px_3()
             .py_2()
-            .child(alert)
+            .child(notice)
     }
 }
 
@@ -395,20 +395,24 @@ impl ViewerHeader {
                     }),
             )
             .child(div().flex_1())
+            // `Select`'s own width styles its trigger; its root fills the
+            // parent, so a sized box keeps it from taking the whole row.
             .when(self.monitors.len() > 1, |this| {
                 this.child(
-                    Select::new(&self.monitor_select)
-                        .id("monitor")
-                        .w(px(212.))
-                        .accessibility_label(t(cx, Text::Display)),
+                    div().flex_none().w(px(212.)).child(
+                        Select::new(&self.monitor_select)
+                            .id("monitor")
+                            .accessibility_label(t(cx, Text::Display)),
+                    ),
                 )
             })
             .child(
-                Select::new(&self.quality_select)
-                    .id("quality")
-                    .w(px(140.))
-                    .title_prefix(format!("{}: ", t(cx, Text::Quality)))
-                    .accessibility_label(t(cx, Text::Quality)),
+                div().flex_none().w(px(140.)).child(
+                    Select::new(&self.quality_select)
+                        .id("quality")
+                        .title_prefix(format!("{}: ", t(cx, Text::Quality)))
+                        .accessibility_label(t(cx, Text::Quality)),
+                ),
             )
             .when(!unsupported || clipboard, |this| this.child(divider()))
             .when(!unsupported, |this| {
@@ -490,7 +494,13 @@ impl Render for ViewerWindow {
                     fill(t(cx, Text::ViewOnlyNoInput), &[("name", &name)]),
                 )
             };
-            Alert::info("view-only-alert", hint).title(title)
+            notice(
+                "view-only-alert",
+                NoticeKind::Info,
+                title,
+                Some(hint.into()),
+                cx,
+            )
         });
         v_flex()
             .size_full()
@@ -504,11 +514,19 @@ impl Render for ViewerWindow {
                         .flex_none(),
                 ),
             )
-            .children(unsupported_alert.map(|alert| Self::notice("view-only-unsupported", alert)))
+            .children(
+                unsupported_alert.map(|alert| Self::notice_band("view-only-unsupported", alert)),
+            )
             .when(fallback_notice, |this| {
-                this.child(Self::notice(
+                this.child(Self::notice_band(
                     "us-layout",
-                    Alert::info("us-layout-alert", t(cx, Text::UsKeyboardLayout)),
+                    notice(
+                        "us-layout-alert",
+                        NoticeKind::Info,
+                        t(cx, Text::UsKeyboardLayout),
+                        None,
+                        cx,
+                    ),
                 ))
             })
             .child(div().flex_1().min_h_0().child(self.surface.clone()))

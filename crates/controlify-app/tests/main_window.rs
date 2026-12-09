@@ -399,3 +399,25 @@ fn receive_chip_drops_the_countdown_after_the_window(cx: &mut TestAppContext) {
     apply(&o.model, receiving_on(), cx);
     assert_eq!(shows_countdown(&o, cx), (false, true));
 }
+
+/// Each mode tab shows its icon and its label (Figma `6:112`), not the icon
+/// alone, and the label names it for assistive tech.
+#[gpui_kit::test]
+fn mode_tabs_show_labels(cx: &mut TestAppContext) {
+    let o = open(cx);
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let tabs = window.within("mode");
+        for (ix, label) in [(0usize, "Remote control"), (1usize, "File transfer")] {
+            let tab = tabs.find(ix);
+            assert_eq!(tab.label(), Some(label));
+            // An icon-only segment is 35 px wide.
+            assert!(
+                tab.bounds().size.width > px(80.),
+                "{label}: {:?}",
+                tab.bounds()
+            );
+        }
+    })
+    .unwrap();
+}

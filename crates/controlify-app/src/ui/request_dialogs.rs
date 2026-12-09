@@ -101,6 +101,7 @@ pub fn open_incoming(
                     .child(
                         div()
                             .text_sm()
+                            .line_height(px(20.))
                             .text_color(theme.muted_foreground)
                             .child(t(cx, hint)),
                     )
@@ -118,13 +119,19 @@ pub fn open_incoming(
                             .gap_2()
                             .child(esc_hint(Text::EscDeclines, cx))
                             .child(div().flex_1())
-                            .child(Button::new("decline").label(t(cx, Text::Decline)).on_click(
-                                move |_, _, cx| answer_for(&on_decline, request, false, cx),
-                            ))
+                            .child(
+                                Button::new("decline")
+                                    .secondary()
+                                    .label(t(cx, Text::Decline))
+                                    .on_click(move |_, _, cx| {
+                                        answer_for(&on_decline, request, false, cx)
+                                    }),
+                            )
                             // Secondary like Decline (Figma): Allow is never
                             // the dialog's default action.
                             .child(
                                 Button::new("allow")
+                                    .secondary()
                                     .label(t(cx, Text::Allow))
                                     .disabled(!armed.get())
                                     .on_click(move |_, _, cx| {
@@ -137,6 +144,7 @@ pub fn open_incoming(
                     .child(
                         div()
                             .text_xs()
+                            .line_height(px(16.))
                             .text_color(theme.muted_foreground)
                             .child(t(cx, Text::DeclineHint)),
                     ),
@@ -187,6 +195,7 @@ pub fn open_waiting(
                     .child(
                         div()
                             .text_sm()
+                            .line_height(px(20.))
                             .text_color(theme.muted_foreground)
                             .child(fill(t(cx, hint), &[("name", &name)])),
                     )
@@ -197,9 +206,14 @@ pub fn open_waiting(
                     .gap_2()
                     .child(esc_hint(Text::EscCancels, cx))
                     .child(div().flex_1())
-                    .child(Button::new("cancel").label(t(cx, Text::Cancel)).on_click(
-                        move |_, _, cx| on_click.update(cx, |m, cx| m.cancel_outgoing(cx)),
-                    )),
+                    .child(
+                        Button::new("cancel")
+                            .secondary()
+                            .label(t(cx, Text::Cancel))
+                            .on_click(move |_, _, cx| {
+                                on_click.update(cx, |m, cx| m.cancel_outgoing(cx))
+                            }),
+                    ),
             )
     }))
 }
@@ -277,6 +291,7 @@ pub fn open_result(
                     v_flex().gap_1().child(dialog_title(title)).child(
                         div()
                             .text_sm()
+                            .line_height(px(20.))
                             .text_color(theme.muted_foreground)
                             .child(hint),
                     ),
@@ -304,11 +319,16 @@ fn shell(dialog: Dialog, cx: &App) -> Dialog {
         .rounded(theme.radius_tokens().xl)
 }
 
-/// Figma "Title" (18/24 semibold). gpui-kit's `Dialog::title` is 16 px and
+/// Figma "Title" (18/24 semibold). Every text here sets Figma's line height
+/// (body 14/20, small 12/16): GPUI's default is about 1.6× the font size. gpui-kit's `Dialog::title` is 16 px and
 /// cannot sit below an icon tile or beside a spinner, so the title is text in
 /// the body.
 fn dialog_title(text: String) -> Div {
-    div().text_lg().font_semibold().child(text)
+    div()
+        .text_lg()
+        .line_height(px(24.))
+        .font_semibold()
+        .child(text)
 }
 
 /// Name, OS, device ID and IP of the requesting computer.
@@ -337,6 +357,7 @@ fn requester(from: &Requester, cx: &App) -> Div {
                 .child(
                     div()
                         .text_sm()
+                        .line_height(px(20.))
                         .font_medium()
                         .truncate()
                         .child(from.name.clone()),
@@ -345,6 +366,7 @@ fn requester(from: &Requester, cx: &App) -> Div {
                     h_flex()
                         .gap_1()
                         .text_xs()
+                        .line_height(px(16.))
                         .text_color(theme.muted_foreground)
                         .child(os_name(&from.os, cx))
                         .child("·")
@@ -364,6 +386,7 @@ fn verification(code: &str, hint: impl Into<SharedString>, cx: &App) -> Div {
         .child(
             div()
                 .text_xs()
+                .line_height(px(16.))
                 .font_medium()
                 .text_color(theme.muted_foreground)
                 .child(t(cx, Text::VerificationCode)),
@@ -372,6 +395,7 @@ fn verification(code: &str, hint: impl Into<SharedString>, cx: &App) -> Div {
         .child(
             div()
                 .text_xs()
+                .line_height(px(16.))
                 .text_color(theme.muted_foreground)
                 .child(hint.into()),
         )
@@ -395,6 +419,7 @@ fn esc_hint(action: Text, cx: &App) -> Div {
         .child(
             div()
                 .text_xs()
+                .line_height(px(16.))
                 .text_color(theme.muted_foreground)
                 .child(t(cx, action)),
         )
@@ -423,6 +448,7 @@ fn result_actions(model: &Entity<AppModel>, retry: bool, cx: &App) -> AnyElement
     let again = model.clone();
     row.child(
         Button::new("cancel")
+            .secondary()
             .label(t(cx, Text::Cancel))
             .on_click(move |_, _, cx| dismiss.update(cx, |m, cx| m.dismiss_result(cx))),
     )

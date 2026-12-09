@@ -12,6 +12,7 @@ pub mod theme;
 pub mod viewer;
 pub mod widgets {
     pub mod icon_tile;
+    pub mod notice;
     pub mod permission_row;
     pub mod sas_code;
     pub mod status_dot;

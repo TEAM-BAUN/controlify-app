@@ -7,31 +7,35 @@ use std::time::Duration;
 use controlify_net::msg::Mode;
 use controlify_platform::permissions::{Capabilities, Limitation};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::alert::Alert;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, Pixels, Subscription, Task, TestSupportExt as _, Window, div, px};
+use gpui_kit::{
+    Context, Entity, Pixels, Subscription, Task, TestSupportExt as _, Window, div, px, size,
+};
 
 use crate::runtime::RuntimeCommand;
 use crate::text::{Text, t};
 use crate::ui::model::AppModel;
 use crate::ui::theme::MONO_FONT;
 use crate::ui::widgets::icon_tile::icon_tile;
+use crate::ui::widgets::notice::{NoticeKind, notice};
 use crate::ui::widgets::status_dot::status_dot;
 
-/// The window height for `mode` on a machine with `caps`: Figma's 144 px
-/// file layout, plus the View-only row and the platform note when shown
-/// (274 px with both, as in Figma `13:469`).
+/// The height the window opens at for `mode` on a machine with `caps`:
+/// Figma's file layout, plus the View-only row and the platform note when
+/// shown, each allowing a wrapped line. The window then fits itself to its
+/// content on the first frame (`NotifierWindow::fit`).
 pub fn notifier_height(mode: &Mode, caps: Capabilities) -> Pixels {
-    let mut height = 144.;
+    let mut height = 148.;
     if *mode == Mode::RemoteControl {
         if caps.input {
-            height += 62.;
+            height += 64.;
         }
         if caps.note.is_some() {
-            height += 68.;
+            height += 72.;
         }
     }
     px(height)
@@ -72,6 +76,18 @@ impl NotifierWindow {
         }
     }
 
+    /// Resizes the window to the content's natural height, measured in
+    /// prepaint, so wrapped text (Turkish, a long note) never clips End
+    /// session. Width and text wrapping are fixed, so this settles at once.
+    fn fit(content_height: Pixels, window: &mut Window, cx: &mut gpui_kit::App) {
+        let viewport = window.viewport_size();
+        if (viewport.height - content_height).abs() > px(0.5) {
+            window.defer(cx, move |window, _| {
+                window.resize(size(viewport.width, content_height))
+            });
+        }
+    }
+
     fn set_view_only(&mut self, on: bool, cx: &mut Context<Self>) {
         self.view_only = on;
         self.model.read(cx).send(RuntimeCommand::SetViewOnly(on));
@@ -97,26 +113,26 @@ impl Render for NotifierWindow {
             (Text::FileTransfer, Text::IsExchangingFiles)
         };
         let note = caps.note.filter(|_| remote).map(|note| {
-            let alert = match note {
+            let (kind, text) = match note {
                 Limitation::WindowsElevatedWindows => {
-                    Alert::warning("limitation-alert", t(cx, Text::ElevatedWindowsNote))
+                    (NoticeKind::Warning, Text::ElevatedWindowsNote)
                 }
-                Limitation::WaylandViewOnly => {
-                    Alert::info("limitation-alert", t(cx, Text::WaylandViewOnlyNote))
-                }
+                Limitation::WaylandViewOnly => (NoticeKind::Info, Text::WaylandViewOnlyNote),
             };
             div()
                 .id("limitation")
                 .test_support()
                 .flex_none()
-                .child(alert.small().text_xs())
+                .child(notice("limitation-alert", kind, t(cx, text), None, cx))
         });
-        v_flex()
-            .size_full()
+        // Figma type: 12/16 small text, 14/20 for the peer name.
+        let content = v_flex()
+            .flex_none()
+            .w_full()
             .p_4()
             .gap_3()
-            .bg(theme.popover)
-            .text_color(theme.foreground)
+            .line_height(px(16.))
+            .on_prepaint(|bounds, window, cx| Self::fit(bounds.size.height, window, cx))
             .child(
                 h_flex()
                     .flex_none()
@@ -149,7 +165,14 @@ impl Render for NotifierWindow {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_sm().font_medium().truncate().child(name))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .line_height(px(20.))
+                                    .font_medium()
+                                    .truncate()
+                                    .child(name),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -189,7 +212,6 @@ impl Render for NotifierWindow {
                         ),
                 )
             })
-            .child(div().flex_1())
             .child(
                 Button::new("end-session")
                     .danger()
@@ -199,6 +221,11 @@ impl Render for NotifierWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.model.update(cx, |m, cx| m.end_session(cx))
                     })),
-            )
+            );
+        div()
+            .size_full()
+            .bg(theme.popover)
+            .text_color(theme.foreground)
+            .child(content)
     }
 }
