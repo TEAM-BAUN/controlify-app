@@ -3,6 +3,7 @@
 
 pub mod chunk;
 pub mod discovery;
+pub mod file;
 pub mod identity;
 pub mod listener;
 pub mod msg;

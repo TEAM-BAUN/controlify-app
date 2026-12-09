@@ -137,6 +137,21 @@ impl Session {
         Ok(())
     }
 
+    /// Blocks until fewer than `n` messages wait on `stream`, so a sender of
+    /// a large file does not buffer the whole file in memory.
+    pub fn wait_queue_below(&self, stream: Stream, n: usize) -> Result<(), SendError> {
+        let mut q = self.inner.queues.lock().expect("queues lock");
+        loop {
+            if q.closed {
+                return Err(SendError::Closed);
+            }
+            if q.streams[stream as usize].len() < n {
+                return Ok(());
+            }
+            q = self.inner.wake.wait(q).expect("queues lock");
+        }
+    }
+
     pub fn sas(&self) -> String {
         self.inner.sas.clone()
     }
@@ -186,6 +201,8 @@ fn write_loop(inner: &Inner, mut writer: SecureWriter) {
             let bye_sent = front.chunks.is_empty() && front.bye;
             if front.chunks.is_empty() {
                 queue.pop_front();
+                // Wakes senders waiting in `wait_queue_below`.
+                inner.wake.notify_all();
             }
             (chunk, bye_sent)
         };

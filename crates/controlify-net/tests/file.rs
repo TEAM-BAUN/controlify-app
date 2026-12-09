@@ -1,0 +1,198 @@
+use std::fs;
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::thread;
+use std::time::Duration;
+
+use controlify_net::file::{FileEvent, FileSink, send_file};
+use controlify_net::identity::Identity;
+use controlify_net::msg::Msg;
+use controlify_net::secure::{handshake_initiator, handshake_responder};
+use controlify_net::session::{Session, SessionEvent};
+
+fn offer(id: u32, name: &str, size: u64) -> Msg {
+    Msg::FileOffer {
+        id,
+        name: name.into(),
+        size,
+    }
+}
+
+fn data(id: u32, bytes: &[u8]) -> Msg {
+    Msg::FileData {
+        id,
+        bytes: bytes.to_vec(),
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+fn receive_whole(sink: &mut FileSink, id: u32, name: &str, content: &[u8]) -> Option<FileEvent> {
+    sink.handle(&offer(id, name, content.len() as u64));
+    if !content.is_empty() {
+        sink.handle(&data(id, content));
+    }
+    sink.handle(&Msg::FileEnd { id })
+}
+
+#[test]
+fn loopback_transfer() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        Session::from_channel(handshake_responder(s, &Identity::generate()).unwrap())
+    });
+    let (a, _arx) = Session::from_channel(
+        handshake_initiator(TcpStream::connect(addr).unwrap(), &Identity::generate()).unwrap(),
+    );
+    let (_b, brx) = server.join().unwrap();
+
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = src_dir.path().join("photo.bin");
+    let content: Vec<u8> = (0..1_000_000u32).map(|i| (i * 7 % 256) as u8).collect();
+    fs::write(&src, &content).unwrap();
+
+    let sender = thread::spawn(move || {
+        let mut last = (0, 0);
+        send_file(&a, 1, &src, &AtomicBool::new(false), |s, t| last = (s, t)).unwrap();
+        last
+    });
+
+    let dst = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dst.path().to_path_buf());
+    let saved = loop {
+        match brx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            SessionEvent::Msg(m) => {
+                if let Some(FileEvent::Saved { path, .. }) = sink.handle(&m) {
+                    break path;
+                }
+            }
+            SessionEvent::Closed { .. } => panic!("closed early"),
+        }
+    };
+    assert_eq!(sender.join().unwrap(), (1_000_000, 1_000_000));
+    assert_eq!(fs::read(&saved).unwrap(), content);
+    assert_eq!(names(dst.path()), vec!["photo.bin"]);
+}
+
+#[test]
+fn name_collision_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    for id in 0..3 {
+        receive_whole(&mut sink, id, "a.txt", b"hi");
+    }
+    assert_eq!(names(dir.path()), vec!["a-1.txt", "a-2.txt", "a.txt"]);
+}
+
+#[test]
+fn hostile_names_stay_in_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    for (id, name) in ["../../x.txt", "", ".."].iter().enumerate() {
+        match receive_whole(&mut sink, id as u32, name, b"z") {
+            Some(FileEvent::Saved { path, .. }) => assert_eq!(path.parent(), Some(dir.path())),
+            other => panic!("expected Saved, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        names(dir.path()),
+        vec!["received-file", "received-file-1", "x.txt"]
+    );
+}
+
+#[test]
+fn cancel_removes_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    sink.handle(&offer(4, "big.iso", 100));
+    sink.handle(&data(4, &[1; 40]));
+    assert_eq!(names(dir.path()), vec!["big.iso.part"]);
+    assert_eq!(
+        sink.handle(&Msg::FileCancel { id: 4 }),
+        Some(FileEvent::Cancelled { id: 4 })
+    );
+    assert!(names(dir.path()).is_empty());
+}
+
+#[test]
+fn abort_on_disconnect_removes_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    sink.handle(&offer(5, "a.bin", 100));
+    sink.handle(&offer(6, "b.bin", 100));
+    sink.handle(&data(5, &[1; 10]));
+    sink.abort_all();
+    assert!(names(dir.path()).is_empty());
+}
+
+#[test]
+fn overflow_aborts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    sink.handle(&offer(7, "c.txt", 10));
+    assert_eq!(
+        sink.handle(&data(7, &[0; 20])),
+        Some(FileEvent::Cancelled { id: 7 })
+    );
+    assert!(names(dir.path()).is_empty());
+}
+
+#[test]
+fn short_file_at_end_is_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    sink.handle(&offer(8, "d.txt", 10));
+    sink.handle(&data(8, &[0; 4]));
+    assert_eq!(
+        sink.handle(&Msg::FileEnd { id: 8 }),
+        Some(FileEvent::Cancelled { id: 8 })
+    );
+    assert!(names(dir.path()).is_empty());
+}
+
+#[test]
+fn zero_byte_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    let saved = receive_whole(&mut sink, 9, "empty.txt", b"");
+    assert!(matches!(saved, Some(FileEvent::Saved { id: 9, .. })));
+    assert_eq!(fs::read(dir.path().join("empty.txt")).unwrap(), b"");
+}
+
+#[test]
+fn send_file_cancel_sends_file_cancel() {
+    let (a, b) = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            handshake_responder(s, &Identity::generate()).unwrap()
+        });
+        let c = handshake_initiator(TcpStream::connect(addr).unwrap(), &Identity::generate());
+        (c.unwrap(), server.join().unwrap())
+    };
+    let (a, _arx) = Session::from_channel(a);
+    let (_b, brx) = Session::from_channel(b);
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = src_dir.path().join("x.bin");
+    fs::write(&src, vec![0u8; 500_000]).unwrap();
+
+    let cancel = AtomicBool::new(true);
+    send_file(&a, 3, &src, &cancel, |_, _| {}).unwrap();
+    let mut got = vec![];
+    while let Ok(SessionEvent::Msg(m)) = brx.recv_timeout(Duration::from_millis(500)) {
+        got.push(m);
+    }
+    assert!(matches!(got.first(), Some(Msg::FileOffer { id: 3, .. })));
+    assert_eq!(got.last(), Some(&Msg::FileCancel { id: 3 }));
+}
