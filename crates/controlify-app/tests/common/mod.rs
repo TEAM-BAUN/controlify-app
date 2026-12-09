@@ -4,6 +4,7 @@
 
 use std::net::SocketAddr;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use controlify_app::runtime::{
@@ -33,6 +34,8 @@ pub struct TestPeer {
     events: Receiver<RuntimeEvent>,
     /// Every event seen so far, in order.
     pub log: Vec<RuntimeEvent>,
+    /// Lock it to stall the coordinator at its next event (a slow consumer).
+    pub hold: Arc<Mutex<()>>,
 }
 
 impl TestPeer {
@@ -57,7 +60,10 @@ impl TestPeer {
         };
         edit(&mut opts);
         let (tx, events) = mpsc::channel();
+        let hold = Arc::new(Mutex::new(()));
+        let gate = hold.clone();
         let runtime = Runtime::start(opts, move |e| {
+            let _held = gate.lock();
             let _ = tx.send(e);
         })
         .expect("runtime starts");
@@ -67,6 +73,7 @@ impl TestPeer {
             downloads,
             events,
             log: Vec::new(),
+            hold,
         }
     }
 
@@ -102,6 +109,13 @@ impl TestPeer {
                 }
             }
         }
+    }
+
+    /// The next event within `timeout`, if any (logged).
+    pub fn next(&mut self, timeout: Duration) -> Option<RuntimeEvent> {
+        let e = self.events.recv_timeout(timeout).ok()?;
+        self.log.push(e.clone());
+        Some(e)
     }
 
     /// Panics if an event matching `pred` arrives within `period`.

@@ -207,6 +207,42 @@ fn refused_offer_stops_sender() {
 }
 
 #[test]
+fn slow_receiver_stalls_sender() {
+    let (mut a, mut b) = pair();
+    let src = tempfile::tempdir().unwrap();
+    let id = send(&mut a, big_file(&src));
+    wait_incoming_progress(&mut b);
+    // B's coordinator stops at its next event, as with a slow disk.
+    let hold = b.hold.clone();
+    let held = hold.lock().unwrap();
+
+    // The bounded backlog fills, B's session stops reading and TCP stalls A.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (mut quiet_since, mut done) = (Instant::now(), 0);
+    while quiet_since.elapsed() < Duration::from_secs(1) {
+        assert!(Instant::now() < deadline, "the sender never stalled");
+        if let Some(RuntimeEvent::File(FileUpdate::Progress { done: d, .. })) =
+            a.next(Duration::from_millis(50))
+        {
+            (quiet_since, done) = (Instant::now(), d);
+        }
+    }
+    assert!(done < BIG / 2, "stalled only after {done} bytes");
+
+    drop(held);
+    let asked = Instant::now();
+    b.send(RuntimeCommand::CancelFile(id));
+    assert_eq!(wait_end(&mut b, id), FileUpdate::Cancelled { id });
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "cancel waited {:?} behind queued file data",
+        asked.elapsed()
+    );
+    assert_eq!(wait_end(&mut a, id), FileUpdate::Cancelled { id });
+    assert!(entries(b.downloads.path()).is_empty());
+}
+
+#[test]
 fn directory_is_rejected() {
     let (mut a, mut b) = pair();
     let src = tempfile::tempdir().unwrap();

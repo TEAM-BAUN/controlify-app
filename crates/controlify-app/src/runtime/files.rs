@@ -7,14 +7,19 @@
 //! coordinator's map of outgoing IDs is the authority on what is still
 //! running: a cancel emits `Cancelled` and removes the entry at once, and
 //! sender-thread updates for an ID no longer in the map are dropped, so every
-//! file gets exactly one terminal event.
+//! file gets exactly one terminal event. Once `FileEnd` is queued a cancel is
+//! ignored and the file ends as `Sent`.
+//!
+//! Incoming file messages are bounded by [`FileBacklog`]: the session
+//! forwarder waits while `BACKLOG` of them are unhandled, so a slow disk
+//! stalls the sender through TCP instead of buffering the file in memory.
 
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,6 +33,85 @@ use super::{Coordinator, Input, RuntimeEvent};
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// How often the sender, waiting for its last chunks to go out, checks for cancel.
 const CANCEL_POLL: Duration = Duration::from_millis(100);
+/// Incoming file messages (≤ 60 KiB each) forwarded but not yet handled.
+const BACKLOG: usize = 32;
+
+/// Counts incoming file messages between the session forwarder and the
+/// coordinator, for the session whose file transfer runs.
+#[derive(Default)]
+pub(super) struct FileBacklog {
+    /// Open generation and its unhandled message count.
+    state: Mutex<(Option<u64>, usize)>,
+    room: Condvar,
+}
+
+impl FileBacklog {
+    /// Forwarder, before passing on a file message: waits while
+    /// `generation`'s backlog is full, then counts the message. Messages of a
+    /// session whose backlog is not open pass uncounted.
+    pub(super) fn admit(&self, generation: u64) {
+        let mut s = self.state.lock().unwrap();
+        while s.0 == Some(generation) && s.1 >= BACKLOG {
+            s = self.room.wait(s).unwrap();
+        }
+        if s.0 == Some(generation) {
+            s.1 += 1;
+        }
+    }
+
+    /// Coordinator, after handling a file message of `generation`.
+    pub(super) fn release(&self, generation: u64) {
+        let mut s = self.state.lock().unwrap();
+        if s.0 == Some(generation) {
+            s.1 = s.1.saturating_sub(1);
+            self.room.notify_all();
+        }
+    }
+
+    fn open(&self, generation: u64) {
+        *self.state.lock().unwrap() = (Some(generation), 0);
+    }
+
+    /// Wakes every waiting forwarder; nothing is counted until the next open.
+    fn close(&self) {
+        *self.state.lock().unwrap() = (None, 0);
+        self.room.notify_all();
+    }
+}
+
+const RUNNING: u8 = 0;
+const CANCELLED: u8 = 1;
+const END_QUEUED: u8 = 2;
+
+/// One outgoing file, shared by the coordinator and the sender thread.
+#[derive(Default)]
+struct Outgoing {
+    /// `RUNNING`, then `CANCELLED` (coordinator) or `END_QUEUED` (sender).
+    phase: AtomicU8,
+    /// What `send_file` watches; also set for every file at session end.
+    flag: AtomicBool,
+}
+
+impl Outgoing {
+    /// Coordinator: false once the end is queued (the file ends as `Sent`).
+    fn cancel(&self) -> bool {
+        let won = self
+            .phase
+            .compare_exchange(RUNNING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
+        if won {
+            self.flag.store(true, Ordering::SeqCst);
+        }
+        won
+    }
+
+    /// Sender, after `send_file` returned: false if cancelled first.
+    fn end_queued(&self) -> bool {
+        self.phase
+            .compare_exchange(RUNNING, END_QUEUED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FileUpdate {
@@ -75,7 +159,7 @@ impl FileUpdate {
 struct Job {
     id: u32,
     path: PathBuf,
-    cancel: Arc<AtomicBool>,
+    file: Arc<Outgoing>,
 }
 
 /// State of the running file-transfer session.
@@ -84,8 +168,8 @@ pub(super) struct Files {
     parity: u32,
     next_id: u32,
     sink: FileSink,
-    /// Outgoing files queued or sending, with their cancel flags.
-    outgoing: HashMap<u32, Arc<AtomicBool>>,
+    /// Outgoing files queued or sending.
+    outgoing: HashMap<u32, Arc<Outgoing>>,
     jobs: Sender<Job>,
     /// Last `Progress` emitted per incoming file.
     incoming_progress: HashMap<u32, Option<Instant>>,
@@ -134,17 +218,22 @@ fn sender_thread(
         };
         for job in jobs {
             // Cancelled while queued: the coordinator already reported it.
-            if job.cancel.load(Ordering::SeqCst) {
+            if job.file.flag.load(Ordering::SeqCst) {
                 continue;
             }
             let mut last = None;
-            let result = send_file(&session, job.id, &job.path, &job.cancel, |done, _| {
+            let result = send_file(&session, job.id, &job.path, &job.file.flag, |done, _| {
                 if due(&mut last) {
                     report(FileUpdate::Progress { id: job.id, done });
                 }
-            })
-            .and_then(|()| drain(&session, &job.cancel));
-            if job.cancel.load(Ordering::SeqCst) {
+            });
+            // `Ok` after a cancel means `FileCancel` went out instead of `FileEnd`.
+            if result.is_ok() && !job.file.end_queued() {
+                continue;
+            }
+            let result = result.and_then(|()| drain(&session, &job.file.flag));
+            // Session end (`stop_files` sets every flag); its events are stale.
+            if job.file.flag.load(Ordering::SeqCst) {
                 continue;
             }
             match result {
@@ -170,6 +259,7 @@ impl Coordinator {
         };
         let (jobs, rx) = mpsc::channel();
         thread::spawn(sender_thread(session, generation, self.tx.clone(), rx));
+        self.file_backlog.open(generation);
         let parity = u32::from(initiator);
         self.files = Some(Files {
             parity,
@@ -187,9 +277,10 @@ impl Coordinator {
         let Some(mut files) = self.files.take() else {
             return;
         };
+        self.file_backlog.close();
         files.sink.abort_all();
-        for cancel in files.outgoing.values() {
-            cancel.store(true, Ordering::SeqCst);
+        for file in files.outgoing.values() {
+            file.flag.store(true, Ordering::SeqCst);
         }
     }
 
@@ -219,9 +310,9 @@ impl Coordinator {
                 });
                 continue;
             }
-            let cancel = Arc::new(AtomicBool::new(false));
-            files.outgoing.insert(id, cancel.clone());
-            let _ = files.jobs.send(Job { id, path, cancel });
+            let file = Arc::new(Outgoing::default());
+            files.outgoing.insert(id, file.clone());
+            let _ = files.jobs.send(Job { id, path, file });
         }
         for update in updates {
             self.emit(RuntimeEvent::File(update));
@@ -242,12 +333,16 @@ impl Coordinator {
     }
 
     /// Sets the flag (`send_file` then tells the peer) and reports the
-    /// cancel; an ID that already ended is ignored.
+    /// cancel. An ID that already ended, or whose `FileEnd` is queued, is
+    /// ignored: that file ends as `Sent`.
     fn cancel_outgoing_file(&mut self, id: u32) {
-        let Some(cancel) = self.files.as_mut().and_then(|f| f.outgoing.remove(&id)) else {
+        let Some(files) = &mut self.files else {
             return;
         };
-        cancel.store(true, Ordering::SeqCst);
+        if !files.outgoing.get(&id).is_some_and(|f| f.cancel()) {
+            return;
+        }
+        files.outgoing.remove(&id);
         self.emit(RuntimeEvent::File(FileUpdate::Cancelled { id }));
     }
 
@@ -332,6 +427,49 @@ impl Coordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_after_end_queued_is_ignored() {
+        let o = Outgoing::default();
+        assert!(o.end_queued());
+        assert!(!o.cancel(), "the end is queued: the file ends as Sent");
+        assert!(!o.flag.load(Ordering::SeqCst));
+
+        let o = Outgoing::default();
+        assert!(o.cancel());
+        assert!(o.flag.load(Ordering::SeqCst));
+        assert!(!o.end_queued(), "a cancelled file never reports Sent");
+    }
+
+    #[test]
+    fn backlog_blocks_at_the_bound_until_released_or_closed() {
+        let backlog = Arc::new(FileBacklog::default());
+        backlog.open(7);
+        for _ in 0..BACKLOG {
+            backlog.admit(7);
+        }
+        let b = backlog.clone();
+        let waiter = thread::spawn(move || b.admit(7));
+        thread::sleep(Duration::from_millis(100));
+        assert!(
+            !waiter.is_finished(),
+            "admit must wait while the backlog is full"
+        );
+        backlog.release(6); // another session's message frees nothing
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waiter.is_finished());
+        backlog.release(7);
+        waiter.join().unwrap();
+
+        let b = backlog.clone();
+        let waiter = thread::spawn(move || b.admit(7));
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waiter.is_finished());
+        backlog.close();
+        waiter.join().unwrap();
+        // Closed: nothing waits.
+        backlog.admit(7);
+    }
 
     #[test]
     fn progress_is_throttled() {

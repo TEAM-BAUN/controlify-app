@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use controlify_net::discovery::{Announce, Discovery, PeerInfo, PeerStatus};
 use controlify_net::identity::{Identity, device_id};
 use controlify_net::listener::{DEFAULT_PORT, Incoming, Listener};
-use controlify_net::msg::{Mode, MonitorInfo, Msg, PROTO_VERSION, Quality, ViewOnlyReason};
+use controlify_net::msg::{Mode, MonitorInfo, Msg, PROTO_VERSION, Quality, Stream, ViewOnlyReason};
 use controlify_net::session::{Session, SessionEvent};
 use controlify_platform::PlatformError;
 use controlify_platform::input::{EnigoBackend, InputBackend};
@@ -36,7 +36,7 @@ use crate::sanitize::{display_name, os_name};
 use crate::visibility::{DECLINE_IGNORE, DeclineList, RECEIVE_WINDOW, Visibility};
 use connect::State;
 pub use files::FileUpdate;
-use files::Files;
+use files::{FileBacklog, Files};
 use remote::{FrameMailbox, FrameSlot, Remote};
 
 /// Every duration the runtime waits for; tests shorten them.
@@ -303,6 +303,7 @@ struct Coordinator {
     remote: Option<Remote>,
     /// Exists while a file-transfer session is active.
     files: Option<Files>,
+    file_backlog: Arc<FileBacklog>,
     frames: Arc<FrameMailbox>,
     frame_slot: FrameSlot,
 }
@@ -329,6 +330,7 @@ impl Coordinator {
             peers: BTreeMap::new(),
             remote: None,
             files: None,
+            file_backlog: Arc::default(),
             frames: Arc::default(),
             frame_slot: Arc::default(),
         };
@@ -390,8 +392,12 @@ impl Coordinator {
             } => self.on_connected(generation, session),
             Input::ConnectFailed { generation } => self.on_connect_failed(generation),
             Input::Session { generation, event } => {
+                let file = matches!(&event, SessionEvent::Msg(m) if m.stream() == Stream::File);
                 if self.state.generation() == Some(generation) {
                     self.on_session_event(event);
+                }
+                if file {
+                    self.file_backlog.release(generation);
                 }
             }
             Input::Streamer { generation, event } => {

@@ -2,6 +2,7 @@
 
 use std::mem;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 
@@ -10,6 +11,8 @@ use controlify_net::listener::Incoming;
 use controlify_net::msg::{Mode, Msg, RejectReason, Stream};
 use controlify_net::session::{Session, SessionEvent};
 
+use super::files::FileBacklog;
+use super::remote::FrameMailbox;
 use super::{Coordinator, Failure, Input, Requester, RuntimeEvent, Target};
 use crate::address::parse_address;
 use crate::sanitize::{display_name, os_name};
@@ -83,6 +86,37 @@ fn identity_matches(expected: Option<&str>, remote_public: &[u8; 32]) -> bool {
     expected.is_none_or(|id| device_id(remote_public) == id)
 }
 
+/// Feeds a session's events to the coordinator, tagged with `generation`.
+/// Frames skip the unbounded coordinator channel once the viewer's decoder
+/// runs (before that they go on, and close the session if they come before
+/// the answer). File messages wait for room in the backlog, so a slow disk
+/// stops this loop, then the session's reader, then the sender.
+fn forward_session(
+    tx: &Sender<Input>,
+    events: Receiver<SessionEvent>,
+    generation: u64,
+    frames: &FrameMailbox,
+    files: &FileBacklog,
+) {
+    for event in events {
+        let event = match event {
+            SessionEvent::Msg(Msg::Frame { data, .. }) if frames.accepts(generation) => {
+                frames.put(generation, data);
+                continue;
+            }
+            event => event,
+        };
+        if let SessionEvent::Msg(m) = &event
+            && m.stream() == Stream::File
+        {
+            files.admit(generation);
+        }
+        if tx.send(Input::Session { generation, event }).is_err() {
+            return;
+        }
+    }
+}
+
 fn reply(session: &Session, reason: Option<RejectReason>) {
     let _ = session.send(Msg::Answer {
         accepted: reason.is_none(),
@@ -140,10 +174,11 @@ impl Coordinator {
             answer_by: None,
         });
 
-        let (tx, identity, frames) = (
+        let (tx, identity, frames, files) = (
             self.tx.clone(),
             self.opts.identity.clone(),
             self.frames.clone(),
+            self.file_backlog.clone(),
         );
         let request = Msg::Request {
             mode,
@@ -181,21 +216,7 @@ impl Coordinator {
                 return;
             }
             // Same thread, same channel: events always follow `Connected`.
-            for event in events {
-                // Frames skip the unbounded coordinator channel once the
-                // decoder runs; before that they go on (and close the
-                // session if they come before the answer).
-                let event = match event {
-                    SessionEvent::Msg(Msg::Frame { data, .. }) if frames.accepts(generation) => {
-                        frames.put(generation, data);
-                        continue;
-                    }
-                    event => event,
-                };
-                if tx.send(Input::Session { generation, event }).is_err() {
-                    return;
-                }
-            }
+            forward_session(&tx, events, generation, &frames, &files);
         });
     }
 
@@ -261,10 +282,12 @@ impl Coordinator {
             RejectReason::Busy
         } else {
             let generation = self.next_generation();
-            super::forward(&self.tx, events, move |event| Input::Session {
-                generation,
-                event,
-            });
+            let (tx, frames, files) = (
+                self.tx.clone(),
+                self.frames.clone(),
+                self.file_backlog.clone(),
+            );
+            thread::spawn(move || forward_session(&tx, events, generation, &frames, &files));
             return self.set_state(State::IncomingPending {
                 generation,
                 session,
