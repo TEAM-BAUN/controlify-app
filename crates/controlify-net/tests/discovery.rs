@@ -141,3 +141,22 @@ fn long_fields_rejected() {
     flood(pa, std::iter::once(long));
     assert!(arx.recv_timeout(Duration::from_millis(1_500)).is_err());
 }
+
+#[test]
+fn set_status_after_stop_is_silent() {
+    let (pa, pb) = (45_155, 45_156);
+    let watcher = UdpSocket::bind(local(pb)).unwrap();
+    watcher
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let (a, _arx) = Discovery::start_on(pa, local(pb), me("aaaa", 1)).unwrap();
+    a.stop();
+    // Let the announce thread see the flag; earlier announces say Available.
+    std::thread::sleep(Duration::from_millis(1_200));
+    a.set_status(PeerStatus::Busy);
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = watcher.recv(&mut buf) {
+        let got: Announce = serde_json::from_slice(&buf[..n]).unwrap();
+        assert_eq!(got.status, PeerStatus::Available, "announced after stop");
+    }
+}

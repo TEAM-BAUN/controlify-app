@@ -121,7 +121,10 @@ impl Discovery {
 
     pub fn set_status(&self, status: PeerStatus) {
         self.shared.me.lock().expect("announce lock").status = status;
-        self.shared.announce();
+        // A stopped (hidden) device must stay silent.
+        if self.shared.running.load(Ordering::SeqCst) {
+            self.shared.announce();
+        }
     }
 
     pub fn stop(&self) {
