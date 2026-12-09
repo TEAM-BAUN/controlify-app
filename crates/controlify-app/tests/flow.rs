@@ -3,6 +3,7 @@
 #[path = "support/fake_port.rs"]
 mod fake_port;
 
+use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use controlify_app::ui::model::{AppModel, Overlay, RuntimePort, SessionView, Win
 use controlify_net::msg::Mode;
 use controlify_platform::jpeg::Bgra;
 use fake_port::FakePort;
-use gpui_kit::{AppContext, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext, Entity, ImageId, TestAppContext, VisualTestContext};
 
 fn setup(
     cx: &mut TestAppContext,
@@ -415,6 +416,25 @@ fn frame_ready_keeps_one_image(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn replaced_and_ended_frames_leave_the_atlas(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    let dropped: Rc<RefCell<Vec<ImageId>>> = Rc::default();
+    let log = dropped.clone();
+    model.update(cx, |m, _| {
+        m.set_image_drop(Box::new(move |image, _| log.borrow_mut().push(image.id)));
+    });
+    port.frames.borrow_mut().extend([frame(1), frame(2)]);
+    apply(&model, RuntimeEvent::FrameReady, cx);
+    let first = cx.read(|cx| model.read(cx).frame().unwrap().id);
+    assert!(dropped.borrow().is_empty());
+    apply(&model, RuntimeEvent::FrameReady, cx);
+    let second = cx.read(|cx| model.read(cx).frame().unwrap().id);
+    assert_eq!(*dropped.borrow(), vec![first]);
+    apply(&model, RuntimeEvent::SessionEnded { by_peer: true }, cx);
+    assert_eq!(*dropped.borrow(), vec![first, second]);
+}
+
+#[gpui_kit::test]
 fn closing_a_session_window_ends_the_session(cx: &mut TestAppContext) {
     let (port, model) = setup(cx, || true);
     let intents = apply(&model, started(Mode::RemoteControl, true), cx);
@@ -430,6 +450,8 @@ fn closing_a_session_window_ends_the_session(cx: &mut TestAppContext) {
     cx.update(|cx| WindowManager::execute(intents, &model, cx));
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
+    // Exactly once: closing the windows does not end the session again.
+    assert_eq!(port.sent().len(), 1);
 }
 
 #[gpui_kit::test]

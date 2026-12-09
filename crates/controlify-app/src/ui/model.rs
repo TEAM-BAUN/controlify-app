@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use controlify_net::msg::{Mode, MonitorInfo, ViewOnlyReason};
 use controlify_platform::jpeg::Bgra;
-use gpui_kit::{Context, RenderImage};
+use gpui_kit::{App, Context, RenderImage};
 
 use crate::address::parse_address;
 use crate::config::Config;
@@ -148,6 +148,9 @@ impl FileRow {
     }
 }
 
+/// Frees a frame from the sprite atlas.
+pub type ImageDrop = Box<dyn Fn(Arc<RenderImage>, &mut App)>;
+
 pub struct AppModel {
     port: Rc<dyn RuntimePort>,
     config: Config,
@@ -166,6 +169,8 @@ pub struct AppModel {
     clipboard_active: bool,
     stream_failed: Option<String>,
     frame: Option<Arc<RenderImage>>,
+    /// Frees a frame from every window's sprite atlas; tests count calls.
+    drop_image: ImageDrop,
     files: Vec<FileRow>,
 }
 
@@ -188,6 +193,7 @@ impl AppModel {
             clipboard_active: false,
             stream_failed: None,
             frame: None,
+            drop_image: Box::new(|image, cx| cx.drop_image(image, None)),
             files: Vec::new(),
         }
     }
@@ -196,6 +202,11 @@ impl AppModel {
     pub fn with_permission_check(mut self, granted: fn() -> bool) -> Self {
         self.permissions_granted = granted;
         self
+    }
+
+    /// Replaces how replaced frames are freed (tests).
+    pub fn set_image_drop(&mut self, drop_image: ImageDrop) {
+        self.drop_image = drop_image;
     }
 
     pub fn apply(
@@ -275,13 +286,19 @@ impl AppModel {
                 // The runtime never sends `ClipboardActive(false)`.
                 self.clipboard_active = false;
                 self.stream_failed = None;
-                self.frame = None;
+                if let Some(old) = self.frame.take() {
+                    (self.drop_image)(old, cx);
+                }
                 self.files.clear();
             }
             RuntimeEvent::FrameReady => {
                 if let Some(frame) = self.port.take_frame() {
                     match render_image(frame) {
-                        Some(image) => self.frame = Some(Arc::new(image)),
+                        Some(image) => {
+                            if let Some(old) = self.frame.replace(Arc::new(image)) {
+                                (self.drop_image)(old, cx);
+                            }
+                        }
                         None => log::warn!("frame buffer does not match its size, dropped"),
                     }
                 }
@@ -479,8 +496,8 @@ impl AppModel {
         self.stream_failed.as_deref()
     }
 
-    /// The newest frame. The viewer frees the one it replaces with
-    /// `cx.drop_image`.
+    /// The newest frame. The model frees the one it replaces (and the last
+    /// one at session end) from the sprite atlas; views only display it.
     pub fn frame(&self) -> Option<&Arc<RenderImage>> {
         self.frame.as_ref()
     }
