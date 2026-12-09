@@ -16,7 +16,7 @@ fn round_trip_solid_color() {
     let img = decode(&jpeg).unwrap();
     assert_eq!((img.width, img.height), (64, 32));
     assert_eq!(img.pixels.len(), 64 * 32 * 4);
-    for px in img.pixels.chunks_exact(4) {
+    for px in img.pixels.as_chunks::<4>().0 {
         for (got, want) in px[..3].iter().zip([10u8, 40, 200]) {
             assert!(got.abs_diff(want) <= 8, "pixel {px:?}");
         }
