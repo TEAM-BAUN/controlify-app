@@ -173,11 +173,19 @@ fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
-/// Noise XX plus a commit-reveal of an initiator nonce:
-/// msg1 carries BLAKE2s(nonce), msg3 (encrypted) carries the nonce, and the
-/// SAS is derived from the handshake hash and the nonce. The responder fixes
-/// its keys before it learns the nonce, so it cannot grind keys until the
-/// 6-digit code matches another session's code.
+/// Noise XX plus a commit-reveal by the initiator:
+/// msg1 carries BLAKE2s(nonce || initiator static key), msg3 (encrypted)
+/// carries the nonce, and the SAS is derived from the handshake hash and the
+/// nonce. Each side's contribution is fixed before it sees what it would need
+/// to grind against, so neither can search for keys that make the 6-digit code
+/// match another session's code.
+fn commit(nonce: &[u8], initiator_static: &[u8; 32]) -> Vec<u8> {
+    let mut h = Blake2s256::new();
+    h.update(nonce);
+    h.update(initiator_static);
+    h.finalize().to_vec()
+}
+
 fn handshake(mut stream: TcpStream, id: &Identity, initiator: bool) -> io::Result<SecureChannel> {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     stream.set_nodelay(true)?;
@@ -215,7 +223,7 @@ fn handshake(mut stream: TcpStream, id: &Identity, initiator: bool) -> io::Resul
             .generate_keypair()
             .map_err(noise_err)?
             .private;
-        send(&mut hs, &Blake2s256::digest(&nonce), &mut stream)?;
+        send(&mut hs, &commit(&nonce, &id.public()), &mut stream)?;
         if !recv(&mut hs, &mut stream)?.is_empty() {
             return Err(invalid("unexpected payload in handshake message 2"));
         }
@@ -228,7 +236,11 @@ fn handshake(mut stream: TcpStream, id: &Identity, initiator: bool) -> io::Resul
         }
         send(&mut hs, &[], &mut stream)?;
         let nonce = recv(&mut hs, &mut stream)?;
-        if nonce.len() != NONCE_LEN || Blake2s256::digest(&nonce).as_slice() != commitment {
+        let initiator_static: [u8; 32] = hs
+            .get_remote_static()
+            .and_then(|k| k.try_into().ok())
+            .ok_or_else(|| invalid("missing remote static key"))?;
+        if nonce.len() != NONCE_LEN || commit(&nonce, &initiator_static) != commitment {
             return Err(invalid("nonce does not match commitment"));
         }
         nonce

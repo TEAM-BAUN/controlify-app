@@ -87,9 +87,13 @@ fn device_id_is_10_hex() {
 use blake2::{Blake2s256, Digest};
 
 /// Drives a raw Noise XX initiator so tests can send hostile payloads.
-fn raw_initiator(addr: std::net::SocketAddr, msg1_payload: &[u8], msg3_payload: &[u8]) {
+fn raw_initiator(
+    addr: std::net::SocketAddr,
+    id: &Identity,
+    msg1_payload: &[u8],
+    msg3_payload: &[u8],
+) {
     let mut s = TcpStream::connect(addr).unwrap();
-    let id = Identity::generate();
     let key = id.private_bytes();
     let mut hs = snow::Builder::new("Noise_XX_25519_ChaChaPoly_BLAKE2s".parse().unwrap())
         .local_private_key(&key)
@@ -118,10 +122,17 @@ fn raw_initiator(addr: std::net::SocketAddr, msg1_payload: &[u8], msg3_payload: 
     thread::sleep(Duration::from_millis(200));
 }
 
-fn responder_result(msg1: Vec<u8>, msg3: Vec<u8>) -> std::io::Result<SecureChannel> {
+fn commitment(nonce: &[u8], static_public: &[u8; 32]) -> Vec<u8> {
+    let mut h = Blake2s256::new();
+    h.update(nonce);
+    h.update(static_public);
+    h.finalize().to_vec()
+}
+
+fn responder_result(id: Identity, msg1: Vec<u8>, msg3: Vec<u8>) -> std::io::Result<SecureChannel> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let client = thread::spawn(move || raw_initiator(addr, &msg1, &msg3));
+    let client = thread::spawn(move || raw_initiator(addr, &id, &msg1, &msg3));
     let (s, _) = listener.accept().unwrap();
     let result = handshake_responder(s, &Identity::generate());
     client.join().unwrap();
@@ -130,21 +141,31 @@ fn responder_result(msg1: Vec<u8>, msg3: Vec<u8>) -> std::io::Result<SecureChann
 
 #[test]
 fn tampered_reveal_rejected() {
-    let committed = [1u8; 32];
-    let commitment = Blake2s256::digest(committed).to_vec();
-    assert!(responder_result(commitment, vec![2u8; 32]).is_err());
+    let id = Identity::generate();
+    let c = commitment(&[1u8; 32], &id.public());
+    assert!(responder_result(id, c, vec![2u8; 32]).is_err());
 }
 
 #[test]
 fn missing_commitment_rejected() {
-    assert!(responder_result(vec![], vec![]).is_err());
+    assert!(responder_result(Identity::generate(), vec![], vec![]).is_err());
 }
 
 #[test]
 fn honest_raw_initiator_accepted() {
+    let id = Identity::generate();
     let nonce = [9u8; 32];
-    let commitment = Blake2s256::digest(nonce).to_vec();
-    assert!(responder_result(commitment, nonce.to_vec()).is_ok());
+    let c = commitment(&nonce, &id.public());
+    assert!(responder_result(id, c, nonce.to_vec()).is_ok());
+}
+
+#[test]
+fn initiator_static_must_match_commitment() {
+    // The commitment covers the initiator's static key, which is only sent in
+    // message 3; otherwise the initiator could grind that key after message 2.
+    let nonce = [9u8; 32];
+    let c = commitment(&nonce, &Identity::generate().public());
+    assert!(responder_result(Identity::generate(), c, nonce.to_vec()).is_err());
 }
 
 #[test]
