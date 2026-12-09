@@ -3,6 +3,44 @@
 **Serverless (P2P)** remote screen sharing, control and file transfer
 between computers on the same network. PySide6 (Qt 6) + stdlib sockets.
 
+## Controlify 2.0 (Rust, in progress)
+
+Controlify 2.0 is a rewrite in Rust with a [GPUI](https://www.gpui.rs) UI. It
+does the same job as 1.x (screen sharing, remote mouse and keyboard control,
+file transfer between computers on the same network), but the connection is
+encrypted (Noise) and both sides confirm a 6-digit verification code. A
+computer is visible to others only while "Receive requests" is on. The 2.0
+protocol is not compatible with 1.x. The 1.x Python app below stays in this
+repository until 2.0 ships.
+
+```bash
+cargo run -p controlify-app --release
+```
+
+Requirements:
+
+- A stable Rust toolchain (`rust-toolchain.toml` pins the channel).
+- macOS: grant Screen Recording and Accessibility to the app (or to the
+  terminal you run it from) in System Settings. The app shows a guide on
+  first run.
+- Windows: nothing extra. Windows of elevated apps cannot be controlled
+  unless Controlify runs elevated too.
+- Linux: X11 is fully supported. Wayland can share the screen but cannot be
+  controlled. Install the build libraries first:
+
+  ```bash
+  sudo apt-get install -y libxcb1-dev libxrandr-dev libdbus-1-dev \
+    libpipewire-0.3-dev libwayland-dev libegl-dev libgbm-dev libclang-dev \
+    pkg-config libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+    libvulkan-dev libfontconfig-dev libfreetype-dev
+  ```
+
+Tests: `cargo test --workspace`.
+
+## Controlify 1.x (Python)
+
+The sections below describe the current Python app.
+
 ## Download
 
 Ready-made binaries (Windows / macOS / Linux) can be downloaded from the
