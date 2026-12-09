@@ -77,6 +77,12 @@ impl State {
     }
 }
 
+/// A peer picked from discovery must prove its announced id in the handshake;
+/// announcements are unauthenticated, so anyone could claim the address.
+fn identity_matches(expected: Option<&str>, remote_public: &[u8; 32]) -> bool {
+    expected.is_none_or(|id| device_id(remote_public) == id)
+}
+
 fn reply(session: &Session, reason: Option<RejectReason>) {
     let _ = session.send(Msg::Answer {
         accepted: reason.is_none(),
@@ -91,12 +97,10 @@ impl Coordinator {
         self.generation
     }
 
+    /// Every `Connect` ends in exactly one `Waiting` or `RequestFailed`.
     pub(super) fn connect(&mut self, target: Target, mode: Mode) {
-        if !matches!(self.state, State::Idle) {
-            log::warn!("connect ignored: not idle");
-            return;
-        }
-        let (name, addr, host, port) = match target {
+        // `expected` is the discovered id the handshake must prove.
+        let (name, addr, host, port, expected) = match target {
             Target::Peer(id) => match self.peers.get(&id) {
                 None => return self.fail(id.clone(), Failure::Unreachable { addr: id }),
                 Some(p) if !p.compatible => {
@@ -107,18 +111,25 @@ impl Coordinator {
                     SocketAddr::new(p.ip, p.port).to_string(),
                     p.ip.to_string(),
                     p.port,
+                    Some(id),
                 ),
             },
             Target::Address(input) => {
                 let input = input.trim().to_owned();
                 match parse_address(&input) {
-                    Ok((host, port)) => (input.clone(), input, host, port),
+                    Ok((host, port)) => (input.clone(), input, host, port, None),
                     Err(_) => {
                         return self.fail(input.clone(), Failure::Unreachable { addr: input });
                     }
                 }
             }
         };
+        match self.state {
+            State::Idle => {}
+            // Nobody has been asked yet; the user's own request wins.
+            State::IncomingPending { .. } => self.drop_unapproved(false),
+            _ => return self.fail(name, Failure::Busy),
+        }
         let generation = self.next_generation();
         self.set_state(State::Outgoing {
             generation,
@@ -142,6 +153,15 @@ impl Coordinator {
                 .into_iter()
                 .flatten()
                 .find_map(|a| Session::connect(a, &identity).ok());
+            let connected = match connected {
+                Some((session, _))
+                    if !identity_matches(expected.as_deref(), &session.remote_public()) =>
+                {
+                    session.close();
+                    None
+                }
+                c => c,
+            };
             let Some((session, events)) = connected else {
                 let _ = tx.send(Input::ConnectFailed { generation });
                 return;
@@ -243,8 +263,9 @@ impl Coordinator {
         session.close();
     }
 
-    pub(super) fn answer(&mut self, accept: bool) {
-        if !matches!(self.state, State::IncomingDialog { .. }) {
+    pub(super) fn answer(&mut self, request: u64, accept: bool) {
+        if !matches!(self.state, State::IncomingDialog { generation, .. } if generation == request)
+        {
             return;
         }
         let State::IncomingDialog {
@@ -327,6 +348,19 @@ impl Coordinator {
                 self.set_state(State::Idle);
                 return self.fail(name, failure);
             }
+            // Only an `Answer` may come before approval.
+            (
+                State::Outgoing {
+                    name,
+                    session: Some(session),
+                    ..
+                },
+                SessionEvent::Msg(_),
+            ) => {
+                session.close();
+                self.set_state(State::Idle);
+                return self.fail(name, Failure::Lost);
+            }
             (State::Outgoing { name, .. }, SessionEvent::Closed { .. }) => {
                 self.set_state(State::Idle);
                 return self.fail(name, Failure::Lost);
@@ -352,6 +386,7 @@ impl Coordinator {
                     ip: Some(ip),
                 };
                 self.emit(RuntimeEvent::Incoming {
+                    request: generation,
                     from: from.clone(),
                     mode: mode.clone(),
                     sas: session.sas(),
@@ -386,6 +421,23 @@ impl Coordinator {
         self.set_state(next);
     }
 
+    /// Closes a target-side session the user has not approved. The dialog
+    /// state only when `dialog_too`, and then the dialog is dismissed.
+    pub(super) fn drop_unapproved(&mut self, dialog_too: bool) {
+        match &self.state {
+            State::IncomingPending { session, .. } => {
+                session.close();
+                self.set_state(State::Idle);
+            }
+            State::IncomingDialog { session, .. } if dialog_too => {
+                session.close();
+                self.set_state(State::Idle);
+                self.emit(RuntimeEvent::IncomingCancelled);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn end_session_locally(&mut self) {
         if let State::Active { session, .. } = &self.state {
             session.close();
@@ -397,7 +449,7 @@ impl Coordinator {
         self.set_state(State::Idle);
         self.visibility.session_ended();
         self.emit(RuntimeEvent::SessionEnded { by_peer });
-        self.stop_receiving();
+        self.stop_receiving(true);
     }
 
     /// Answer timeout and request wait.
@@ -413,5 +465,21 @@ impl Coordinator {
         if let State::Outgoing { name, .. } = state {
             self.fail(name, Failure::NoAnswer);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovered_peer_must_prove_its_id() {
+        let key = [7u8; 32];
+        let id = device_id(&key);
+        assert!(identity_matches(Some(&id), &key));
+        assert!(!identity_matches(Some(&id), &[8u8; 32]));
+        assert!(!identity_matches(Some(""), &key));
+        // A typed address has no expected id.
+        assert!(identity_matches(None, &key));
     }
 }

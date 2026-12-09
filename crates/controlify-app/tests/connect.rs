@@ -1,6 +1,7 @@
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,9 @@ use common::{TestPeer, WAIT, short_timing};
 use controlify_app::runtime::{Failure, RuntimeCommand, RuntimeEvent, Target, Timing};
 use controlify_app::sanitize::os_name;
 use controlify_net::identity::Identity;
+use controlify_net::listener::DEFAULT_PORT;
 use controlify_net::msg::{Mode, Msg};
+use controlify_net::secure::handshake_responder;
 use controlify_net::session::{Session, SessionEvent};
 
 fn request(from: &TestPeer, to: SocketAddr) {
@@ -21,6 +24,14 @@ fn request(from: &TestPeer, to: SocketAddr) {
 fn failed(peer: &mut TestPeer, timeout: Duration) -> Failure {
     match peer.wait_for(timeout, |e| matches!(e, RuntimeEvent::RequestFailed { .. })) {
         RuntimeEvent::RequestFailed { failure, .. } => failure,
+        _ => unreachable!(),
+    }
+}
+
+/// Waits for the next dialog and returns its request id.
+fn next_request(peer: &mut TestPeer) -> u64 {
+    match peer.wait_for(WAIT, is_incoming) {
+        RuntimeEvent::Incoming { request, .. } => request,
         _ => unreachable!(),
     }
 }
@@ -45,24 +56,26 @@ fn receiving_reports_port_and_off_by_default() {
         }
     });
 
-    // Nothing listens on a port that was just released.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let target = format!("127.0.0.1:{port}");
+    // Holding the default port gives B a dynamic one, which no other test's
+    // listener takes over after B shuts it down.
+    let _hold = TcpListener::bind(("0.0.0.0", DEFAULT_PORT));
+    let mut b = TestPeer::start(short_timing());
+    b.wait_for(WAIT, |e| {
+        matches!(e, RuntimeEvent::Receiving { on: false, .. })
+    });
+    let addr = b.receive();
+    assert_ne!(addr.port(), 0);
+    b.send(RuntimeCommand::SetReceiving(false));
+    b.wait_for(WAIT, |e| {
+        matches!(e, RuntimeEvent::Receiving { on: false, .. })
+    });
+
+    let target = addr.to_string();
     a.send(RuntimeCommand::Connect {
         target: Target::Address(target.clone()),
         mode: Mode::FileTransfer,
     });
     assert_eq!(failed(&mut a, WAIT), Failure::Unreachable { addr: target });
-
-    let mut b = TestPeer::start(short_timing());
-    b.wait_for(WAIT, |e| {
-        matches!(e, RuntimeEvent::Receiving { on: false, .. })
-    });
-    assert_ne!(b.receive().port(), 0);
 }
 
 #[test]
@@ -84,6 +97,7 @@ fn request_shows_same_sas_on_both_sides() {
         from,
         mode,
         sas: b_sas,
+        ..
     } = b.wait_for(WAIT, is_incoming)
     else {
         unreachable!()
@@ -102,8 +116,11 @@ fn accept_starts_session_both_sides() {
     let mut a = TestPeer::start(short_timing());
     let mut b = TestPeer::start(short_timing());
     request(&a, b.receive());
-    b.wait_for(WAIT, is_incoming);
-    b.send(RuntimeCommand::Answer { accept: true });
+    let request = next_request(&mut b);
+    b.send(RuntimeCommand::Answer {
+        request,
+        accept: true,
+    });
 
     let RuntimeEvent::SessionStarted {
         mode,
@@ -130,27 +147,39 @@ fn accept_starts_session_both_sides() {
 
 #[test]
 fn decline_reports_declined_and_ignores_for_window() {
-    let mut a = TestPeer::start(short_timing());
+    const IGNORE: Duration = Duration::from_secs(2);
+    let mut a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
     let mut c = TestPeer::start(short_timing());
-    // Long window: this test outlives the 700 ms ignore period.
-    let mut b = with_timing(|t| t.receive_window = Duration::from_secs(30));
+    let mut b = with_timing(|t| {
+        t.receive_window = Duration::from_secs(30);
+        t.decline_ignore = IGNORE;
+    });
     let addr = b.receive();
 
     request(&a, addr);
-    b.wait_for(WAIT, is_incoming);
-    b.send(RuntimeCommand::Answer { accept: false });
+    let request_id = next_request(&mut b);
+    // Before B declines, so the in-window check below errs on the safe side.
+    let before_decline = Instant::now();
+    b.send(RuntimeCommand::Answer {
+        request: request_id,
+        accept: false,
+    });
     assert_eq!(failed(&mut a, WAIT), Failure::Declined);
-    let declined_at = Instant::now();
+    // After B declined, so the expiry wait below errs on the safe side.
+    let after_decline = Instant::now();
 
     // Same device again, and a fresh identity from the same IP: silent Declined.
     request(&a, addr);
     assert_eq!(failed(&mut a, WAIT), Failure::Declined);
     request(&c, addr);
     assert_eq!(failed(&mut c, WAIT), Failure::Declined);
-    assert!(declined_at.elapsed() < Duration::from_millis(700));
     b.assert_none(Duration::from_millis(100), is_incoming);
+    assert!(
+        before_decline.elapsed() < IGNORE,
+        "test too slow to check the window"
+    );
 
-    thread::sleep(Duration::from_millis(800).saturating_sub(declined_at.elapsed()));
+    thread::sleep((IGNORE + Duration::from_millis(200)).saturating_sub(after_decline.elapsed()));
     request(&a, addr);
     let RuntimeEvent::Incoming { from, .. } = b.wait_for(WAIT, is_incoming) else {
         unreachable!()
@@ -249,8 +278,11 @@ fn session_end_turns_receiving_off() {
     // Long window: the only turn-off is the session end.
     let mut b = with_timing(|t| t.receive_window = Duration::from_secs(30));
     request(&a, b.receive());
-    b.wait_for(WAIT, is_incoming);
-    b.send(RuntimeCommand::Answer { accept: true });
+    let request = next_request(&mut b);
+    b.send(RuntimeCommand::Answer {
+        request,
+        accept: true,
+    });
     a.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
     b.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
 
@@ -319,4 +351,147 @@ fn second_message_during_dialog_cancels_it() {
         Ok(SessionEvent::Closed { by_peer: true })
     );
     b.assert_none(Duration::from_millis(100), is_incoming);
+}
+
+/// Raw session from a fresh identity that sends nothing, so B stays in the
+/// pending state. Sleeps briefly so B's coordinator has taken it.
+fn silent_session(addr: SocketAddr) -> mpsc::Receiver<SessionEvent> {
+    // Dropping the handle does not close the session.
+    let (_, events) = Session::connect(addr, &Identity::generate()).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    events
+}
+
+fn assert_closed_silently(events: &mpsc::Receiver<SessionEvent>) {
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(3)),
+        Ok(SessionEvent::Closed { by_peer: true }),
+        "closed without an Answer"
+    );
+}
+
+#[test]
+fn stale_answer_is_ignored() {
+    let a1 = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    let mut a2 = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    let mut b = with_timing(|t| t.receive_window = Duration::from_secs(30));
+    let addr = b.receive();
+
+    request(&a1, addr);
+    let first = next_request(&mut b);
+    a1.send(RuntimeCommand::CancelOutgoing);
+    b.wait_for(WAIT, |e| *e == RuntimeEvent::IncomingCancelled);
+    request(&a2, addr);
+    let second = next_request(&mut b);
+    assert_ne!(first, second);
+
+    b.send(RuntimeCommand::Answer {
+        request: first,
+        accept: true,
+    });
+    b.assert_none(Duration::from_millis(300), |e| {
+        matches!(e, RuntimeEvent::SessionStarted { .. })
+    });
+    b.send(RuntimeCommand::Answer {
+        request: second,
+        accept: true,
+    });
+    a2.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
+}
+
+#[test]
+fn connect_while_dialog_open_is_busy() {
+    let a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    let mut b = TestPeer::start(short_timing());
+    let mut c = TestPeer::start(short_timing());
+    let b_addr = b.receive();
+    let c_addr = c.receive();
+    request(&a, b_addr);
+    b.wait_for(WAIT, is_incoming);
+
+    request(&b, c_addr);
+    assert_eq!(failed(&mut b, WAIT), Failure::Busy);
+    c.assert_none(Duration::from_millis(200), is_incoming);
+}
+
+#[test]
+fn connect_while_pending_drops_the_pending_session() {
+    let mut b = with_timing(|t| t.request_wait = Duration::from_secs(10));
+    let mut c = TestPeer::start(short_timing());
+    let b_addr = b.receive();
+    let c_addr = c.receive();
+    let pending = silent_session(b_addr);
+
+    request(&b, c_addr);
+    c.wait_for(WAIT, is_incoming);
+    assert_closed_silently(&pending);
+}
+
+#[test]
+fn receiving_off_cancels_pending_and_dialog() {
+    let mut b = with_timing(|t| {
+        t.request_wait = Duration::from_secs(10);
+        t.receive_window = Duration::from_secs(30);
+    });
+    let addr = b.receive();
+    let pending = silent_session(addr);
+    b.send(RuntimeCommand::SetReceiving(false));
+    assert_closed_silently(&pending);
+
+    let addr = b.receive();
+    let mut a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    request(&a, addr);
+    b.wait_for(WAIT, is_incoming);
+    b.send(RuntimeCommand::SetReceiving(false));
+    b.wait_for(WAIT, |e| *e == RuntimeEvent::IncomingCancelled);
+    assert_eq!(failed(&mut a, WAIT), Failure::Lost);
+}
+
+#[test]
+fn window_expiry_closes_pending_but_keeps_dialog() {
+    let mut b = with_timing(|t| t.request_wait = Duration::from_secs(10));
+    let addr = b.receive();
+    let pending = silent_session(addr);
+    let started = Instant::now();
+    assert_closed_silently(&pending);
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    let addr = b.receive();
+    let mut a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    request(&a, addr);
+    let request_id = next_request(&mut b);
+    b.wait_for(WAIT, |e| {
+        matches!(e, RuntimeEvent::Receiving { on: false, .. })
+    });
+    b.assert_none(Duration::from_millis(200), |e| {
+        *e == RuntimeEvent::IncomingCancelled
+    });
+    b.send(RuntimeCommand::Answer {
+        request: request_id,
+        accept: true,
+    });
+    a.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
+}
+
+#[test]
+fn non_answer_message_while_waiting_is_lost() {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    // A fake target that sends a key event instead of an answer.
+    thread::spawn(move || {
+        let (stream, _) = socket.accept().unwrap();
+        let channel = handshake_responder(stream, &Identity::generate()).unwrap();
+        let (session, events) = Session::from_channel(channel);
+        let _ = events.recv();
+        let _ = session.send(Msg::Key {
+            hid_usage: 4,
+            down: true,
+        });
+        let _ = events.recv_timeout(Duration::from_secs(5));
+    });
+
+    let mut a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    request(&a, addr);
+    a.wait_for(WAIT, |e| matches!(e, RuntimeEvent::Waiting { .. }));
+    assert_eq!(failed(&mut a, WAIT), Failure::Lost);
 }

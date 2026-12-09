@@ -101,9 +101,16 @@ pub enum Target {
 pub enum RuntimeCommand {
     SetReceiving(bool),
     SetDeviceName(String),
-    Connect { target: Target, mode: Mode },
+    Connect {
+        target: Target,
+        mode: Mode,
+    },
     CancelOutgoing,
-    Answer { accept: bool },
+    /// `request` is the id from `RuntimeEvent::Incoming`; a stale one is ignored.
+    Answer {
+        request: u64,
+        accept: bool,
+    },
     EndSession,
     Input(Msg),
     SetViewOnly(bool),
@@ -152,7 +159,9 @@ pub enum RuntimeEvent {
     },
     /// Sorted by name; never contains this device.
     Peers(Vec<PeerView>),
+    /// `request` identifies this dialog in `RuntimeCommand::Answer`.
     Incoming {
+        request: u64,
         from: Requester,
         mode: Mode,
         sas: String,
@@ -290,7 +299,7 @@ impl Coordinator {
             }
             let now = Instant::now();
             if self.visibility.tick(now) {
-                self.stop_receiving();
+                self.stop_receiving(false);
             }
             self.check_state_deadline(now);
         }
@@ -330,7 +339,7 @@ impl Coordinator {
             RuntimeCommand::SetReceiving(true) => self.start_receiving(),
             RuntimeCommand::SetReceiving(false) => {
                 self.visibility.turn_off();
-                self.stop_receiving();
+                self.stop_receiving(true);
             }
             RuntimeCommand::SetDeviceName(name) => {
                 self.opts.device_name = name;
@@ -338,7 +347,7 @@ impl Coordinator {
             }
             RuntimeCommand::Connect { target, mode } => self.connect(target, mode),
             RuntimeCommand::CancelOutgoing => self.cancel_outgoing(),
-            RuntimeCommand::Answer { accept } => self.answer(accept),
+            RuntimeCommand::Answer { request, accept } => self.answer(request, accept),
             RuntimeCommand::EndSession => self.end_session_locally(),
             // Remote control (Task 8) and file transfer (Task 9).
             RuntimeCommand::Input(_)
@@ -390,7 +399,11 @@ impl Coordinator {
     }
 
     /// Stops the listener and announcing; emits only if receiving was on.
-    fn stop_receiving(&mut self) {
+    /// A connection still owing its `Request` is dropped. An open dialog is
+    /// cancelled only on an explicit turn-off (`cancel_dialog`): when the
+    /// window expires the user is still deciding.
+    fn stop_receiving(&mut self, cancel_dialog: bool) {
+        self.drop_unapproved(cancel_dialog);
         let Some(listener) = self.listener.take() else {
             return;
         };
