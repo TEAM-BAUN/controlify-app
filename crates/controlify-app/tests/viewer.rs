@@ -116,6 +116,31 @@ fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-3
 }
 
+/// Moves to the centre of monitor 7, a move directly before the down, then
+/// the up.
+fn assert_centre_click(sent: &[RuntimeCommand]) {
+    let down = RuntimeCommand::Input(Msg::MouseButton {
+        button: MouseButton::Left,
+        down: true,
+    });
+    let up = RuntimeCommand::Input(Msg::MouseButton {
+        button: MouseButton::Left,
+        down: false,
+    });
+    let at = sent.iter().position(|c| *c == down).expect("a button-down");
+    assert!(at > 0, "{sent:?}");
+    assert_eq!(sent[at + 1..], [up], "{sent:?}");
+    for cmd in &sent[..at] {
+        match cmd {
+            RuntimeCommand::Input(Msg::MouseMove { monitor, x, y }) => {
+                assert_eq!(*monitor, 7);
+                assert!(close(*x, 0.5) && close(*y, 0.5), "{x} {y}");
+            }
+            other => panic!("expected a move, got {other:?}"),
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn click_in_letterbox_sends_normalized_move_and_button(cx: &mut TestAppContext) {
     let o = open(cx);
@@ -126,28 +151,7 @@ fn click_in_letterbox_sends_normalized_move_and_button(cx: &mut TestAppContext) 
         window.click_at("remote-surface", point(px(400.), px(400.)), cx);
     })
     .unwrap();
-    let sent = o.port.sent();
-    assert_eq!(sent.len(), 3, "{sent:?}");
-    match &sent[0] {
-        RuntimeCommand::Input(Msg::MouseMove { monitor, x, y }) => {
-            assert_eq!(*monitor, 7);
-            assert!(close(*x, 0.5) && close(*y, 0.5), "{x} {y}");
-        }
-        other => panic!("expected a move, got {other:?}"),
-    }
-    assert_eq!(
-        sent[1..],
-        [
-            RuntimeCommand::Input(Msg::MouseButton {
-                button: MouseButton::Left,
-                down: true
-            }),
-            RuntimeCommand::Input(Msg::MouseButton {
-                button: MouseButton::Left,
-                down: false
-            }),
-        ]
-    );
+    assert_centre_click(&o.port.sent());
 
     // The top bar is outside the image: nothing is sent.
     o.port.commands.borrow_mut().clear();
@@ -162,7 +166,8 @@ fn click_in_letterbox_sends_normalized_move_and_button(cx: &mut TestAppContext) 
 fn typing_sends_hid_keys(cx: &mut TestAppContext) {
     let o = open(cx);
     cx.update_window(o.window.into(), |_, window, cx| {
-        window.click_at("remote-surface", point(px(400.), px(80.)), cx);
+        // The surface has focus from the start.
+        assert_eq!(window.find("remote-surface").focused(), Some(true));
         // `simulate_keystrokes` sends only key-downs; `press` sends both.
         window.press("a", cx);
     })
@@ -277,6 +282,27 @@ fn view_only_hides_swap_and_shows_tag(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert_eq!(o.port.sent(), vec![]);
+}
+
+#[gpui_kit::test]
+fn click_after_view_only_ends_moves_first(cx: &mut TestAppContext) {
+    let o = open(cx);
+    let click = |cx: &mut TestAppContext| {
+        cx.update_window(o.window.into(), |_, window, cx| {
+            window.click_at("remote-surface", point(px(400.), px(400.)), cx);
+        })
+        .unwrap();
+    };
+    apply(
+        &o.model,
+        RuntimeEvent::ViewOnly(Some(ViewOnlyReason::User)),
+        cx,
+    );
+    click(cx);
+    apply(&o.model, RuntimeEvent::ViewOnly(None), cx);
+    o.port.commands.borrow_mut().clear();
+    click(cx);
+    assert_centre_click(&o.port.sent());
 }
 
 #[gpui_kit::test]

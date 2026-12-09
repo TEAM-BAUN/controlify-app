@@ -36,8 +36,6 @@ pub struct RemoteSurface {
     swap: bool,
     /// The monitor the frames show; mouse input needs it.
     monitor: Option<u32>,
-    /// The last position sent, so a click does not repeat its move.
-    last_move: Option<(f32, f32)>,
     /// The surface's window bounds, recorded by a canvas each frame.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Focused, window active and input allowed; gates the raw listener.
@@ -103,7 +101,6 @@ impl RemoteSurface {
             tracker: InputTracker::new(swap),
             swap,
             monitor: None,
-            last_move: None,
             bounds: Rc::new(Cell::new(Bounds::default())),
             active,
             raw_keys,
@@ -121,17 +118,13 @@ impl RemoteSurface {
         self.swap
     }
 
-    pub fn set_swap(&mut self, swap: bool, cx: &mut Context<Self>) {
+    pub fn set_swap(&mut self, swap: bool) {
         self.swap = swap;
         self.tracker.set_swap(swap);
-        cx.notify();
     }
 
     pub fn set_monitor(&mut self, monitor: Option<u32>) {
-        if self.monitor != monitor {
-            self.monitor = monitor;
-            self.last_move = None;
-        }
+        self.monitor = monitor;
     }
 
     /// Sends a key-up or button-up for everything held.
@@ -192,14 +185,12 @@ impl RemoteSurface {
     }
 
     /// Sends a move to `position` if it is on the image; false otherwise.
-    fn move_to(&mut self, position: Point<Pixels>, cx: &App) -> bool {
+    /// Never deduplicated: the target's own pointer may have moved since.
+    fn move_to(&self, position: Point<Pixels>, cx: &App) -> bool {
         let (Some(monitor), Some((x, y))) = (self.monitor, self.normalized(position, cx)) else {
             return false;
         };
-        if self.last_move != Some((x, y)) {
-            self.last_move = Some((x, y));
-            self.send(Msg::MouseMove { monitor, x, y }, cx);
-        }
+        self.send(Msg::MouseMove { monitor, x, y }, cx);
         true
     }
 

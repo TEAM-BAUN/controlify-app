@@ -128,7 +128,6 @@ impl ViewerWindow {
                 this.sync_monitors(window, cx);
                 cx.notify();
             }),
-            cx.observe(&surface, |_, _, cx| cx.notify()),
         ];
         // Replaces the handler `WindowManager` registered: held keys are
         // released before the session ends, while input still reaches the target.
@@ -247,7 +246,6 @@ impl ViewerWindow {
         let elapsed = model.session().map(|s| s.started().elapsed());
         let swap = self.surface.read(cx).swap();
         let divider = || div().flex_none().w(px(1.)).h_5().bg(theme.border);
-        let surface = self.surface.clone();
         h_flex()
             .gap_3()
             .px_3()
@@ -316,9 +314,10 @@ impl ViewerWindow {
                         .checked(swap)
                         .label(t(cx, Text::MapCmdToCtrl))
                         .text_xs()
-                        .on_change(move |on, _, cx| {
-                            surface.update(cx, |s, cx| s.set_swap(*on, cx));
-                        }),
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            this.surface.update(cx, |s, _| s.set_swap(*on));
+                            cx.notify();
+                        })),
                 )
             })
             .when(clipboard, |this| {
