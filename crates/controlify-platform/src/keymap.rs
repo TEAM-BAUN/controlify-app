@@ -49,7 +49,7 @@ pub fn hid_from_os(code: u16) -> Option<u16> {
     static REVERSE: OnceLock<HashMap<u16, u16>> = OnceLock::new();
     REVERSE
         .get_or_init(|| {
-            // Ascending, so the lowest usage wins if two usages share a code.
+            // Reversed, so the lowest usage is inserted last and wins if two usages share a code.
             (0x04..=0xE7u16)
                 .rev()
                 .filter_map(|hid| os_key(hid).map(|c| (c, hid)))

@@ -95,7 +95,33 @@ impl InputTracker {
 pub fn fallback_hid(key: &str) -> Option<u16> {
     let b = key.as_bytes();
     if b.len() == 1 {
-        return match b[0] {
+        // xkb reports shifted keysyms; map to the base key (Shift is sent separately).
+        let c = match b[0] {
+            c @ b'A'..=b'Z' => c.to_ascii_lowercase(),
+            b'!' => b'1',
+            b'@' => b'2',
+            b'#' => b'3',
+            b'$' => b'4',
+            b'%' => b'5',
+            b'^' => b'6',
+            b'&' => b'7',
+            b'*' => b'8',
+            b'(' => b'9',
+            b')' => b'0',
+            b'_' => b'-',
+            b'+' => b'=',
+            b'{' => b'[',
+            b'}' => b']',
+            b'|' => b'\\',
+            b':' => b';',
+            b'"' => b'\'',
+            b'~' => b'`',
+            b'<' => b',',
+            b'>' => b'.',
+            b'?' => b'/',
+            c => c,
+        };
+        return match c {
             c @ b'a'..=b'z' => Some(0x04 + u16::from(c - b'a')),
             c @ b'1'..=b'9' => Some(0x1E + u16::from(c - b'1')),
             b'0' => Some(0x27),

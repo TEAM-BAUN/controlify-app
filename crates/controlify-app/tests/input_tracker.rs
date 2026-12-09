@@ -121,3 +121,36 @@ fn default_swap_cases() {
     assert!(!default_swap("windows", Some("linux")));
     assert!(!default_swap("macos", None));
 }
+
+#[test]
+fn fallback_maps_shifted_symbols() {
+    // Linux/xkb reports the shifted keysym; shift itself comes via modifier_hids.
+    for (shifted, base) in [
+        ("!", "1"),
+        ("@", "2"),
+        ("#", "3"),
+        ("$", "4"),
+        ("%", "5"),
+        ("^", "6"),
+        ("&", "7"),
+        ("*", "8"),
+        ("(", "9"),
+        (")", "0"),
+        ("_", "-"),
+        ("+", "="),
+        ("{", "["),
+        ("}", "]"),
+        ("|", "\\"),
+        (":", ";"),
+        ("\"", "'"),
+        ("~", "`"),
+        ("<", ","),
+        (">", "."),
+        ("?", "/"),
+    ] {
+        assert!(fallback_hid(base).is_some());
+        assert_eq!(fallback_hid(shifted), fallback_hid(base), "{shifted}");
+    }
+    assert_eq!(fallback_hid("A"), Some(0x04));
+    assert_eq!(fallback_hid("Z"), Some(0x1D));
+}
