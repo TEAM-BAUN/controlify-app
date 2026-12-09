@@ -9,6 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::chunk::CHUNK_PAYLOAD;
 use crate::msg::{Msg, Stream};
@@ -19,6 +20,8 @@ const FALLBACK_NAME: &str = "received-file";
 const SEND_WINDOW: usize = 8;
 /// Incoming transfers open at once; further offers are refused.
 const MAX_ACTIVE: usize = 8;
+/// How often a sender waiting on a stalled peer checks for cancel.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
 
 fn session_err(e: crate::session::SendError) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, e)
@@ -48,16 +51,19 @@ pub fn send_file(
     let mut sent = 0u64;
     let mut buf = vec![0u8; CHUNK_PAYLOAD];
     loop {
+        let ready = session
+            .wait_queue_below_timeout(Stream::File, SEND_WINDOW, CANCEL_POLL)
+            .map_err(session_err)?;
         if cancel.load(Ordering::SeqCst) {
             return session.send(Msg::FileCancel { id }).map_err(session_err);
+        }
+        if !ready {
+            continue;
         }
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
-        session
-            .wait_queue_below(Stream::File, SEND_WINDOW)
-            .map_err(session_err)?;
         session
             .send(Msg::FileData {
                 id,

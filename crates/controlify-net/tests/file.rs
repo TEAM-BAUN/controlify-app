@@ -240,3 +240,48 @@ fn windows_reserved_names_renamed() {
         assert!(!["CON", "LPT1", "NUL"].contains(&stem.as_str()), "{saved}");
     }
 }
+
+#[test]
+fn cancel_while_peer_stalled_returns_quickly() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        Session::from_channel(handshake_responder(s, &Identity::generate()).unwrap())
+    });
+    let (a, _arx) = Session::from_channel(
+        handshake_initiator(TcpStream::connect(addr).unwrap(), &Identity::generate()).unwrap(),
+    );
+    // The peer keeps its receiver but never drains it, so its reader stalls.
+    let (_b, _brx) = server.join().unwrap();
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = src_dir.path().join("big.bin");
+    // Larger than the loopback buffers plus every queue in between.
+    fs::File::create(&src)
+        .unwrap()
+        .set_len(64 * 1024 * 1024)
+        .unwrap();
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (done_tx, done) = std::sync::mpsc::channel();
+    let c = cancel.clone();
+    thread::spawn(move || {
+        let result = send_file(&a, 9, &src, &c, |_, _| {});
+        let _ = done_tx.send(result.is_ok());
+    });
+    thread::sleep(Duration::from_secs(1));
+    cancel.store(true, Ordering::SeqCst);
+    let cancelled_at = Instant::now();
+    let ok = done
+        .recv_timeout(Duration::from_secs(2))
+        .expect("send_file did not return after cancel");
+    assert!(ok);
+    assert!(
+        cancelled_at.elapsed() < Duration::from_millis(300),
+        "returned {:?} after cancel",
+        cancelled_at.elapsed()
+    );
+}
