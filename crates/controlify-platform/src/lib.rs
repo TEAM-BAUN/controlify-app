@@ -3,6 +3,7 @@
 
 pub mod frame;
 pub mod geometry;
+pub mod input;
 pub mod jpeg;
 pub mod keymap;
 pub mod monitor;

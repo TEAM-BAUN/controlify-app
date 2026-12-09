@@ -1,0 +1,194 @@
+use std::sync::{Arc, Mutex};
+
+use controlify_net::msg::{MouseButton, Msg};
+use controlify_platform::PlatformError;
+use controlify_platform::geometry::Rect;
+use controlify_platform::input::{Button, Injector, InputBackend};
+use controlify_platform::keymap::os_key;
+use controlify_platform::monitor::Monitor;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Call {
+    Move(i32, i32),
+    Button(Button, bool),
+    Scroll(i32, i32),
+    Key(u16, bool),
+}
+
+#[derive(Clone, Default)]
+struct Recording(Arc<Mutex<Vec<Call>>>);
+
+impl Recording {
+    fn take(&self) -> Vec<Call> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+impl InputBackend for Recording {
+    fn move_to(&mut self, x: i32, y: i32) -> Result<(), PlatformError> {
+        self.0.lock().unwrap().push(Call::Move(x, y));
+        Ok(())
+    }
+    fn button(&mut self, b: Button, down: bool) -> Result<(), PlatformError> {
+        self.0.lock().unwrap().push(Call::Button(b, down));
+        Ok(())
+    }
+    fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), PlatformError> {
+        self.0.lock().unwrap().push(Call::Scroll(dx, dy));
+        Ok(())
+    }
+    fn key(&mut self, os_key: u16, down: bool) -> Result<(), PlatformError> {
+        self.0.lock().unwrap().push(Call::Key(os_key, down));
+        Ok(())
+    }
+}
+
+fn monitor7() -> Monitor {
+    Monitor {
+        id: 7,
+        name: "M".into(),
+        input_rect: Rect {
+            x: 100,
+            y: 50,
+            width: 1001,
+            height: 501,
+        },
+        pixel_size: (1001, 501),
+        primary: true,
+    }
+}
+
+fn injector() -> (Injector<Recording>, Recording) {
+    let rec = Recording::default();
+    (Injector::new(rec.clone(), vec![monitor7()]), rec)
+}
+
+const SHIFT: u16 = 0xE1;
+const KEY_A: u16 = 0x04;
+
+#[test]
+fn move_maps_into_monitor() {
+    let (mut inj, rec) = injector();
+    inj.apply(&Msg::MouseMove {
+        monitor: 7,
+        x: 0.5,
+        y: 0.5,
+    })
+    .unwrap();
+    assert_eq!(rec.take(), vec![Call::Move(600, 300)]);
+}
+
+#[test]
+fn move_ignores_unknown_monitor_and_nan() {
+    let (mut inj, rec) = injector();
+    inj.apply(&Msg::MouseMove {
+        monitor: 9,
+        x: 0.5,
+        y: 0.5,
+    })
+    .unwrap();
+    inj.apply(&Msg::MouseMove {
+        monitor: 7,
+        x: f32::NAN,
+        y: 0.5,
+    })
+    .unwrap();
+    assert_eq!(rec.take(), vec![]);
+}
+
+#[test]
+fn scroll_accumulates_fractions() {
+    let (mut inj, rec) = injector();
+    for _ in 0..3 {
+        inj.apply(&Msg::Scroll { dx: 0.0, dy: 0.3 }).unwrap();
+    }
+    assert_eq!(rec.take(), vec![]);
+    inj.apply(&Msg::Scroll { dx: 0.0, dy: 0.3 }).unwrap();
+    assert_eq!(rec.take(), vec![Call::Scroll(0, 1)]);
+    inj.apply(&Msg::Scroll {
+        dx: f32::NAN,
+        dy: 0.0,
+    })
+    .unwrap();
+    assert_eq!(rec.take(), vec![]);
+}
+
+#[test]
+fn release_all_frees_held_input() {
+    let (mut inj, rec) = injector();
+    inj.apply(&Msg::Key {
+        hid_usage: SHIFT,
+        down: true,
+    })
+    .unwrap();
+    inj.apply(&Msg::MouseButton {
+        button: MouseButton::Left,
+        down: true,
+    })
+    .unwrap();
+    rec.take();
+    inj.release_all();
+    let shift = os_key(SHIFT).unwrap();
+    assert_eq!(
+        rec.take(),
+        vec![Call::Key(shift, false), Call::Button(Button::Left, false)]
+    );
+    inj.release_all();
+    assert_eq!(rec.take(), vec![]);
+}
+
+#[test]
+fn up_without_down_is_dropped_and_repeat_passes() {
+    let (mut inj, rec) = injector();
+    let a = os_key(KEY_A).unwrap();
+    inj.apply(&Msg::Key {
+        hid_usage: KEY_A,
+        down: false,
+    })
+    .unwrap();
+    inj.apply(&Msg::Key {
+        hid_usage: KEY_A,
+        down: true,
+    })
+    .unwrap();
+    inj.apply(&Msg::Key {
+        hid_usage: KEY_A,
+        down: true,
+    })
+    .unwrap();
+    inj.apply(&Msg::Key {
+        hid_usage: KEY_A,
+        down: false,
+    })
+    .unwrap();
+    assert_eq!(
+        rec.take(),
+        vec![Call::Key(a, true), Call::Key(a, true), Call::Key(a, false)]
+    );
+}
+
+#[test]
+fn drop_releases() {
+    let (mut inj, rec) = injector();
+    inj.apply(&Msg::Key {
+        hid_usage: KEY_A,
+        down: true,
+    })
+    .unwrap();
+    rec.take();
+    drop(inj);
+    assert_eq!(rec.take(), vec![Call::Key(os_key(KEY_A).unwrap(), false)]);
+}
+
+#[test]
+fn unknown_key_ignored() {
+    let (mut inj, rec) = injector();
+    assert_eq!(
+        inj.apply(&Msg::Key {
+            hid_usage: 0xFFFF,
+            down: true
+        }),
+        Ok(())
+    );
+    assert_eq!(rec.take(), vec![]);
+}
