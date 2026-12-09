@@ -56,7 +56,16 @@ struct Pending {
 #[derive(Default)]
 struct Queues {
     streams: [VecDeque<Pending>; 4],
+    /// The socket is shut; the writer stops.
     closed: bool,
+    /// `close()` queued `Bye`: anything queued later would never be sent.
+    closing: bool,
+}
+
+impl Queues {
+    fn refuses(&self) -> bool {
+        self.closed || self.closing
+    }
 }
 
 struct Inner {
@@ -133,9 +142,10 @@ impl Session {
         };
 
         let mut q = self.inner.queues.lock().expect("queues lock");
-        if q.closed {
+        if q.refuses() {
             return Err(SendError::Closed);
         }
+        q.closing = pending.bye;
         let queue = &mut q.streams[stream as usize];
         if stream == Stream::Frame {
             // Keep a frame already on the wire; drop any frame still waiting.
@@ -152,7 +162,7 @@ impl Session {
     pub fn wait_queue_below(&self, stream: Stream, n: usize) -> Result<(), SendError> {
         let mut q = self.inner.queues.lock().expect("queues lock");
         loop {
-            if q.closed {
+            if q.refuses() {
                 return Err(SendError::Closed);
             }
             if q.streams[stream as usize].len() < n {
@@ -174,7 +184,7 @@ impl Session {
         let deadline = Instant::now() + timeout;
         let mut q = self.inner.queues.lock().expect("queues lock");
         loop {
-            if q.closed {
+            if q.refuses() {
                 return Err(SendError::Closed);
             }
             if q.streams[stream as usize].len() < n {
@@ -206,6 +216,7 @@ impl Session {
     }
 
     /// Sends `Bye`, then closes the socket. Emits `Closed { by_peer: false }` locally.
+    /// From this call on, `send` and the queue waits return `Err(Closed)` at once.
     pub fn close(&self) {
         // Set before queueing Bye: the reader may see the socket close as soon as Bye is out.
         self.inner.closing_locally.store(true, Ordering::SeqCst);

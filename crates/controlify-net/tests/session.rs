@@ -261,11 +261,48 @@ fn wait_queue_below_timeout_reports_backlog() {
         Ok(false)
     );
     assert!(start.elapsed() >= short);
+    // Once the peer's event queue is full its reader stops and the writer
+    // blocks mid-chunk, so Bye cannot go out until the CLOSE_GRACE force-close.
+    // A 60 KiB chunk takes ~15 ms in debug builds: no change in 300 ms = blocked.
+    let mut last = queued(&a);
+    loop {
+        thread::sleep(Duration::from_millis(300));
+        let now = queued(&a);
+        if now == last {
+            break;
+        }
+        last = now;
+    }
+    assert!(
+        last > 0,
+        "the writer drained the backlog instead of blocking"
+    );
+    // close() refuses new work at once, though the socket stays open.
     a.close();
+    let start = std::time::Instant::now();
     assert_eq!(
         a.wait_queue_below_timeout(Stream::File, 1, short),
         Err(SendError::Closed)
     );
+    assert_eq!(a.wait_queue_below(Stream::File, 1), Err(SendError::Closed));
+    assert_eq!(a.send(Msg::Ping), Err(SendError::Closed));
+    assert!(start.elapsed() < short);
+}
+
+/// Messages waiting on the File stream, found without blocking.
+fn queued(s: &Session) -> usize {
+    use controlify_net::msg::Stream;
+    let (mut lo, mut hi) = (0, 1024);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        // Ok(true) when fewer than mid + 1 are waiting, i.e. len <= mid.
+        if s.wait_queue_below_timeout(Stream::File, mid + 1, Duration::ZERO) == Ok(true) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
 }
 
 fn frame(monitor: u32) -> Msg {
