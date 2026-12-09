@@ -2,4 +2,6 @@
 //! prioritized multiplexing and file transfer.
 
 pub mod chunk;
+pub mod identity;
 pub mod msg;
+pub mod secure;
