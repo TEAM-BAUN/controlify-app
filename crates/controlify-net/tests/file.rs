@@ -196,3 +196,47 @@ fn send_file_cancel_sends_file_cancel() {
     assert!(matches!(got.first(), Some(Msg::FileOffer { id: 3, .. })));
     assert_eq!(got.last(), Some(&Msg::FileCancel { id: 3 }));
 }
+
+fn saved_name(sink: &mut FileSink, id: u32, name: &str) -> String {
+    match receive_whole(sink, id, name, b"x") {
+        Some(FileEvent::Saved { path, .. }) => {
+            path.file_name().unwrap().to_string_lossy().into_owned()
+        }
+        other => panic!("expected Saved for {name:?}, got {other:?}"),
+    }
+}
+
+#[test]
+fn unsafe_characters_cleaned() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    // Right-to-left override would show "invoice\u{202E}gpj.exe" as "invoiceexe.jpg".
+    let rtlo = saved_name(&mut sink, 1, "invoice\u{202E}gpj.exe");
+    assert!(!rtlo.contains('\u{202E}'), "{rtlo:?}");
+    assert!(rtlo.ends_with(".exe"));
+    // ':' would create an NTFS alternate data stream on Windows.
+    assert!(!saved_name(&mut sink, 2, "a.txt:hidden").contains(':'));
+    assert!(
+        !saved_name(&mut sink, 3, "\u{7}bell\u{0}.txt")
+            .chars()
+            .any(char::is_control)
+    );
+    assert_eq!(saved_name(&mut sink, 4, "notes. . "), "notes");
+    let long = saved_name(&mut sink, 5, &format!("{}.pdf", "é".repeat(300)));
+    assert!(
+        long.len() <= 200 && long.ends_with(".pdf"),
+        "{} bytes",
+        long.len()
+    );
+}
+
+#[test]
+fn windows_reserved_names_renamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = FileSink::new(dir.path().to_path_buf());
+    for (id, name) in ["CON", "con.txt", "LPT1.log", "Nul"].iter().enumerate() {
+        let saved = saved_name(&mut sink, id as u32, name);
+        let stem = saved.split('.').next().unwrap().to_ascii_uppercase();
+        assert!(!["CON", "LPT1", "NUL"].contains(&stem.as_str()), "{saved}");
+    }
+}

@@ -94,13 +94,56 @@ pub struct FileSink {
     active: HashMap<u32, Incoming>,
 }
 
-/// Keeps only the final path component; empty, `.` and `..` become the fallback.
+/// Longest stored name in bytes; leaves room for `-N` and `.part`.
+const MAX_NAME: usize = 200;
+const RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Characters that hide or reorder text (bidi overrides, zero-width marks).
+fn is_format_char(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Makes a peer-supplied name safe on every OS: final path component only,
+/// no control/format characters or Windows-forbidden characters, no trailing
+/// dots or spaces, no reserved device names, at most `MAX_NAME` bytes.
 fn clean_name(name: &str) -> String {
-    Path::new(name)
+    let base = Path::new(name)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| !n.is_empty() && n != "." && n != "..")
-        .unwrap_or_else(|| FALLBACK_NAME.into())
+        .unwrap_or_default();
+    let mut cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !is_format_char(*c))
+        .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    cleaned.truncate(cleaned.trim_end_matches(['.', ' ']).len());
+    if cleaned.is_empty() || cleaned.chars().all(|c| c == '.') {
+        return FALLBACK_NAME.into();
+    }
+    let stem = cleaned.split('.').next().unwrap_or_default().trim_end();
+    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
+        cleaned.insert(0, '_');
+    }
+    shorten(&cleaned)
+}
+
+/// Cuts the stem on a char boundary so the whole name fits `MAX_NAME`, keeping a short extension.
+fn shorten(name: &str) -> String {
+    if name.len() <= MAX_NAME {
+        return name.into();
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && e.len() <= 16 => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    let mut end = MAX_NAME - ext.len();
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ext}", &stem[..end])
 }
 
 fn numbered(name: &str, n: u32) -> String {
