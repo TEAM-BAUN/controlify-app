@@ -8,6 +8,7 @@ pub mod input;
 pub mod jpeg;
 pub mod keymap;
 pub mod monitor;
+pub mod permissions;
 pub mod quality;
 pub mod streamer;
 
