@@ -4,17 +4,23 @@
 //! `cargo run -p controlify-app --example main_window_states -- <state>`
 //! where `<state>` is `19:653` (not receiving, default), `7:2` (receiving)
 //! or `7:163` (receiving, no devices). Add `offline` for the offline alert.
+//!
+//! Request dialogs over the receiving window: `8:292` (incoming), `12:295`
+//! (waiting), `12:317` (declined), `12:333` (busy), `12:352` (unreachable),
+//! and the declined layout's other results `no-answer`, `lost`,
+//! `incompatible`. Add `files` for the file-transfer wording.
 
 use std::rc::Rc;
 
 use controlify_app::config::Config;
-use controlify_app::runtime::{PeerView, RuntimeCommand, RuntimeEvent};
+use controlify_app::runtime::{Failure, PeerView, Requester, RuntimeCommand, RuntimeEvent};
 use controlify_app::text::{I18n, Lang};
 use controlify_app::ui::assets::{AppAssets, load_fonts};
 use controlify_app::ui::bridge::Offline;
 use controlify_app::ui::main_window::MainWindow;
 use controlify_app::ui::model::{AppModel, RuntimePort};
 use controlify_app::ui::theme;
+use controlify_net::msg::Mode;
 use controlify_platform::jpeg::Bgra;
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
@@ -47,6 +53,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let state = args.first().cloned().unwrap_or_else(|| "19:653".into());
     let offline = args.iter().any(|a| a == "offline");
+    let mode = if args.iter().any(|a| a == "files") {
+        Mode::FileTransfer
+    } else {
+        Mode::RemoteControl
+    };
     gpui_kit::application()
         .with_assets(AppAssets)
         .run(move |cx: &mut App| {
@@ -89,6 +100,9 @@ fn main() {
                 if has_peers {
                     m.select_peer("K7F29QX4".into(), cx);
                 }
+                if let Some(ev) = dialog_event(&state, mode) {
+                    m.apply(ev, &mut intents, cx);
+                }
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -103,4 +117,42 @@ fn main() {
             })
             .detach_and_log_err(cx);
         });
+}
+
+/// The event that puts the main window in the dialog state `state`.
+fn dialog_event(state: &str, mode: Mode) -> Option<RuntimeEvent> {
+    let failed = |name: &str, failure| RuntimeEvent::RequestFailed {
+        name: name.into(),
+        failure,
+    };
+    Some(match state {
+        "8:292" => RuntimeEvent::Incoming {
+            request: 1,
+            from: Requester {
+                id: "R3MZ8KPT".into(),
+                name: "Ahmet's MacBook Air".into(),
+                os: "macos".into(),
+                ip: "192.168.1.14".parse().ok(),
+            },
+            mode,
+            sas: "482913".into(),
+        },
+        "12:295" => RuntimeEvent::Waiting {
+            name: "Mac Studio".into(),
+            mode,
+            sas: "482913".into(),
+        },
+        "12:317" => failed("Mac Studio", Failure::Declined),
+        "12:333" => failed("Mac Studio", Failure::Busy),
+        "12:352" => failed(
+            "10.8.0.12:54546",
+            Failure::Unreachable {
+                addr: "10.8.0.12:54546".into(),
+            },
+        ),
+        "no-answer" => failed("Mac Studio", Failure::NoAnswer),
+        "lost" => failed("Mac Studio", Failure::Lost),
+        "incompatible" => failed("Office iMac", Failure::Incompatible),
+        _ => return None,
+    })
 }

@@ -9,6 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{self, Input, InputEvent, InputState};
 use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
 use gpui_kit::component::spinner::Spinner;
@@ -16,8 +17,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _, TitleBar, h_flex,
-    v_flex,
+    ActiveTheme, Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _, TitleBar,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -30,7 +31,8 @@ use crate::config::clean_device_name;
 use crate::runtime::PeerView;
 use crate::text::{Text, fill, t};
 use crate::ui::WindowManager;
-use crate::ui::model::{AppModel, WindowIntent};
+use crate::ui::model::{AppModel, Overlay, WindowIntent};
+use crate::ui::request_dialogs::{open_incoming, open_result, open_waiting};
 use crate::ui::theme::MONO_FONT;
 use crate::ui::widgets::icon_tile::icon_tile;
 use crate::ui::widgets::status_dot::status_dot;
@@ -44,6 +46,9 @@ pub struct MainWindow {
     model: Entity<AppModel>,
     address: Entity<InputState>,
     devices: Entity<ListState<DeviceList>>,
+    /// The overlay the open request dialog shows, and that dialog.
+    shown: Overlay,
+    dialog: Option<DialogId>,
     /// Redraws the receiving countdown once a second.
     _tick: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -78,6 +83,7 @@ impl MainWindow {
             }),
             cx.observe_in(&model, window, |this, _, window, cx| {
                 this.sync(window, cx);
+                this.sync_overlay(window, cx);
                 cx.notify();
             }),
         ];
@@ -105,11 +111,35 @@ impl MainWindow {
             model,
             address,
             devices,
+            shown: Overlay::None,
+            dialog: None,
             _tick: tick,
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
+        // The window's Root, which hosts dialogs, does not exist yet.
+        cx.defer_in(window, |this, window, cx| this.sync_overlay(window, cx));
         this
+    }
+
+    /// Shows the dialog for the model's overlay. A changed overlay (answered,
+    /// cancelled, or replaced by another request) closes the old dialog
+    /// first, so no dialog stays bound to a request that is gone.
+    fn sync_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let overlay = self.model.read(cx).overlay();
+        if *overlay == self.shown {
+            return;
+        }
+        self.shown = overlay.clone();
+        if let Some(id) = self.dialog.take() {
+            window.close_dialog_by_id(id, cx);
+        }
+        self.dialog = match self.shown {
+            Overlay::None => None,
+            Overlay::Incoming { .. } => open_incoming(window, cx, &self.model),
+            Overlay::Waiting { .. } => open_waiting(window, cx, &self.model),
+            Overlay::Result { .. } => open_result(window, cx, &self.model),
+        };
     }
 
     /// Copies the model's peers, selection and typed address into the list
@@ -679,7 +709,7 @@ fn mono_tag(text: String, cx: &App) -> Tag {
     chip(cx.theme().muted, cx.theme().foreground).child(div().font_family(MONO_FONT).child(text))
 }
 
-fn os_name(os: &str, cx: &App) -> &'static str {
+pub(crate) fn os_name(os: &str, cx: &App) -> &'static str {
     // Product names are not translated.
     match os {
         "macos" => "macOS",

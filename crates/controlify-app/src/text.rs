@@ -146,6 +146,11 @@ pub enum Text {
     Paste,
     SelectAll,
     ReceiveOn,
+    /// The Escape key's label in key hints.
+    KeyEsc,
+    AllowFilesHint,
+    NoAnswerHint,
+    ConnectionLostHint,
 }
 
 impl Text {
@@ -255,6 +260,10 @@ impl Text {
         Text::Paste,
         Text::SelectAll,
         Text::ReceiveOn,
+        Text::KeyEsc,
+        Text::AllowFilesHint,
+        Text::NoAnswerHint,
+        Text::ConnectionLostHint,
     ];
 }
 
@@ -403,6 +412,16 @@ fn en(t: Text) -> &'static str {
         Text::Paste => "Paste",
         Text::SelectAll => "Select All",
         Text::ReceiveOn => "On",
+        Text::KeyEsc => "Esc",
+        Text::AllowFilesHint => {
+            "They will be able to send files to this computer and receive the files you send until you end the session."
+        }
+        Text::NoAnswerHint => {
+            "Nothing was shared. The request expired after a minute without an answer."
+        }
+        Text::ConnectionLostHint => {
+            "Nothing was shared. The connection dropped before the request was answered."
+        }
     }
 }
 
@@ -557,6 +576,14 @@ fn tr(t: Text) -> &'static str {
         Text::Paste => "Yapıştır",
         Text::SelectAll => "Tümünü Seç",
         Text::ReceiveOn => "Açık",
+        Text::KeyEsc => "Esc",
+        Text::AllowFilesHint => {
+            "Oturumu bitirene kadar bu bilgisayara dosya gönderebilecek ve sizin gönderdiğiniz dosyaları alabilecekler."
+        }
+        Text::NoAnswerHint => {
+            "Hiçbir şey paylaşılmadı. İstek bir dakika yanıtsız kaldığı için sona erdi."
+        }
+        Text::ConnectionLostHint => "Hiçbir şey paylaşılmadı. Bağlantı, istek yanıtlanmadan koptu.",
     }
 }
 

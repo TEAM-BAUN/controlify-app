@@ -2,9 +2,11 @@ pub mod assets;
 pub mod bridge;
 pub mod main_window;
 pub mod model;
+pub mod request_dialogs;
 pub mod theme;
 pub mod widgets {
     pub mod icon_tile;
+    pub mod sas_code;
     pub mod status_dot;
 }
 
