@@ -8,6 +8,8 @@
 //! overlay it shows.
 
 use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
 
 use controlify_net::msg::Mode;
 use gpui_kit::assets::IconName;
@@ -15,7 +17,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogId};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, Entity, Hsla, SharedString, Window, div, px};
 
@@ -30,11 +34,16 @@ use crate::ui::widgets::sas_code::SasCode;
 /// Figma `derived/danger_tint` and `derived/warning_tint`.
 const RESULT_TINT: f32 = 0.14;
 
+/// How long Allow stays disabled after the incoming dialog opens, so a click
+/// aimed at a dialog that just closed cannot land on a new request's Allow.
+pub const ALLOW_ARM_DELAY: Duration = Duration::from_secs(1);
+
 /// Opens the incoming-request dialog for the overlay on screen; `None` when
 /// the overlay is not `Incoming`.
 ///
 /// Esc declines; Enter, Space and clicks outside do nothing. Focus starts on
 /// the dialog body, so neither button is focused until the user tabs to it.
+/// Allow is disabled for [`ALLOW_ARM_DELAY`]; Decline and Esc work at once.
 pub fn open_incoming(
     window: &mut Window,
     cx: &mut App,
@@ -51,6 +60,16 @@ pub fn open_incoming(
     };
     let body_focus = cx.focus_handle();
     let focus_pending = Cell::new(true);
+    let armed = Rc::new(Cell::new(false));
+    let timer_armed = armed.clone();
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(ALLOW_ARM_DELAY).await;
+        timer_armed.set(true);
+        // Root rebuilds the dialog only when the window draws again.
+        let _ = handle.update(cx, |_, window, _| window.refresh());
+    })
+    .detach();
     let model = model.clone();
     Some(window.open_dialog(cx, move |dialog, window, cx| {
         if focus_pending.replace(false) {
@@ -66,9 +85,10 @@ pub fn open_incoming(
         let on_cancel = model.clone();
         let on_decline = model.clone();
         let on_allow = model.clone();
+        let allow_armed = armed.clone();
         shell(dialog, cx)
             .on_cancel(move |_, _, cx| {
-                answer(&on_cancel, request, false, cx);
+                answer_for(&on_cancel, request, false, cx);
                 false
             })
             .child(
@@ -98,17 +118,20 @@ pub fn open_incoming(
                             .gap_2()
                             .child(esc_hint(Text::EscDeclines, cx))
                             .child(div().flex_1())
-                            .child(
-                                Button::new("decline").label(t(cx, Text::Decline)).on_click(
-                                    move |_, _, cx| answer(&on_decline, request, false, cx),
-                                ),
-                            )
+                            .child(Button::new("decline").label(t(cx, Text::Decline)).on_click(
+                                move |_, _, cx| answer_for(&on_decline, request, false, cx),
+                            ))
                             // Secondary like Decline (Figma): Allow is never
                             // the dialog's default action.
                             .child(
                                 Button::new("allow")
                                     .label(t(cx, Text::Allow))
-                                    .on_click(move |_, _, cx| answer(&on_allow, request, true, cx)),
+                                    .disabled(!armed.get())
+                                    .on_click(move |_, _, cx| {
+                                        if allow_armed.get() {
+                                            answer_for(&on_allow, request, true, cx);
+                                        }
+                                    }),
                             ),
                     )
                     .child(
@@ -419,7 +442,7 @@ fn result_actions(model: &Entity<AppModel>, retry: bool, cx: &App) -> AnyElement
 
 /// Answers `request` only while it is still the one on screen, so a click
 /// on a dialog that is leaving never answers the request that replaced it.
-fn answer(model: &Entity<AppModel>, request: u64, accept: bool, cx: &mut App) {
+pub fn answer_for(model: &Entity<AppModel>, request: u64, accept: bool, cx: &mut App) {
     model.update(cx, |m, cx| {
         if matches!(m.overlay(), Overlay::Incoming { request: r, .. } if *r == request) {
             m.answer(accept, cx);

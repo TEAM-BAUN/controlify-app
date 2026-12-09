@@ -11,6 +11,7 @@ use controlify_app::runtime::{Failure, Requester, RuntimeCommand, RuntimeEvent, 
 use controlify_app::text::{I18n, Lang};
 use controlify_app::ui::main_window::MainWindow;
 use controlify_app::ui::model::{AppModel, Overlay};
+use controlify_app::ui::request_dialogs::{ALLOW_ARM_DELAY, answer_for};
 use controlify_app::ui::widgets::sas_code::SasCode;
 use controlify_net::msg::Mode;
 use fake_port::FakePort;
@@ -93,6 +94,20 @@ fn open_incoming(cx: &mut TestAppContext) -> Opened {
     o
 }
 
+/// Lets the arming timer fire. Advances the clock only; tests that need a
+/// fresh frame render one themselves.
+fn arm(cx: &mut TestAppContext) {
+    cx.executor().advance_clock(ALLOW_ARM_DELAY);
+    cx.run_until_parked();
+}
+
+fn accepted(o: &Opened) -> bool {
+    o.port
+        .sent()
+        .iter()
+        .any(|c| matches!(c, RuntimeCommand::Answer { accept: true, .. }))
+}
+
 fn press(o: &Opened, key: &str, cx: &mut TestAppContext) {
     cx.update_window(o.window.into(), |_, window, cx| window.press(key, cx))
         .unwrap();
@@ -163,6 +178,8 @@ fn overlay_click_does_nothing(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn allow_click_accepts(cx: &mut TestAppContext) {
     let o = open_incoming(cx);
+    arm(cx);
+    render(&o, cx);
     click(&o, "allow", cx);
     assert_eq!(
         o.port.sent(),
@@ -172,6 +189,127 @@ fn allow_click_accepts(cx: &mut TestAppContext) {
         }]
     );
     assert_eq!(overlay(&o, cx), Overlay::None);
+}
+
+#[gpui_kit::test]
+fn allow_is_disabled_until_armed(cx: &mut TestAppContext) {
+    let o = open_incoming(cx);
+    cx.update_window(o.window.into(), |_, window, _| {
+        assert_eq!(window.find("allow").disabled(), Some(true));
+        // Decline works at once.
+        assert_eq!(window.find("decline").disabled(), None);
+    })
+    .unwrap();
+    click(&o, "allow", cx);
+    assert!(o.port.sent().is_empty());
+
+    cx.executor()
+        .advance_clock(ALLOW_ARM_DELAY - std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    render(&o, cx);
+    click(&o, "allow", cx);
+    assert!(o.port.sent().is_empty());
+
+    arm(cx);
+    render(&o, cx);
+    cx.update_window(o.window.into(), |_, window, _| {
+        assert_eq!(window.find("allow").disabled(), None);
+    })
+    .unwrap();
+    click(&o, "allow", cx);
+    assert_eq!(
+        o.port.sent(),
+        vec![RuntimeCommand::Answer {
+            request: 7,
+            accept: true
+        }]
+    );
+}
+
+/// The timer redraws the window itself: a click on Allow's spot right
+/// after arming, with no frame rendered by the test, accepts.
+#[gpui_kit::test]
+fn arming_redraws_the_dialog(cx: &mut TestAppContext) {
+    let o = open_incoming(cx);
+    // Past the entrance transition, still before arming.
+    let half = ALLOW_ARM_DELAY / 2;
+    cx.executor().advance_clock(half);
+    cx.run_until_parked();
+    let center = cx
+        .update_window(o.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("allow").disabled(), Some(true));
+            window.find("allow").bounds().center()
+        })
+        .unwrap();
+    cx.executor().advance_clock(ALLOW_ARM_DELAY - half);
+    cx.run_until_parked();
+    VisualTestContext::from_window(o.window.into(), cx).simulate_click(center, Modifiers::none());
+    cx.run_until_parked();
+    assert!(accepted(&o));
+}
+
+/// Tab, Tab, then `key` within the first second. An enabled Allow would be
+/// focused after two Tabs and Space would accept; the disabled one is out
+/// of the tab order. Enter never activates a button here: the dialog's Enter
+/// binding (`on_ok`, a no-op) takes it.
+fn tab_to_allow_then(key: &str, cx: &mut TestAppContext) -> Opened {
+    let o = open_incoming(cx);
+    press(&o, "tab", cx);
+    press(&o, "tab", cx);
+    press(&o, key, cx);
+    o
+}
+
+#[gpui_kit::test]
+fn tab_tab_enter_does_not_accept_before_arming(cx: &mut TestAppContext) {
+    let o = tab_to_allow_then("enter", cx);
+    assert!(!accepted(&o));
+}
+
+#[gpui_kit::test]
+fn tab_tab_space_does_not_accept_before_arming(cx: &mut TestAppContext) {
+    let o = tab_to_allow_then("space", cx);
+    assert!(!accepted(&o));
+}
+
+#[gpui_kit::test]
+fn allow_double_click_answers_once(cx: &mut TestAppContext) {
+    let o = open_incoming(cx);
+    arm(cx);
+    render(&o, cx);
+    // Both clicks land before the model's change closes the dialog.
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.click("allow", cx);
+        window.click("allow", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        o.port.sent(),
+        vec![RuntimeCommand::Answer {
+            request: 7,
+            accept: true
+        }]
+    );
+}
+
+#[gpui_kit::test]
+fn stale_answer_does_not_reach_the_replacing_request(cx: &mut TestAppContext) {
+    let o = open_incoming(cx);
+    apply(&o, incoming(8), cx);
+    // What request 7's Allow runs if a click reaches it while it leaves.
+    cx.update(|cx| answer_for(&o.model, 7, true, cx));
+    cx.run_until_parked();
+    assert!(o.port.sent().is_empty());
+    assert!(matches!(
+        overlay(&o, cx),
+        Overlay::Incoming { request: 8, .. }
+    ));
+
+    apply(&o, RuntimeEvent::IncomingCancelled, cx);
+    cx.update(|cx| answer_for(&o.model, 8, true, cx));
+    assert!(o.port.sent().is_empty());
 }
 
 #[gpui_kit::test]
