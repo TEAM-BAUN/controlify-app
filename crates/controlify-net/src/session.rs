@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::chunk::{Reassembler, split, stream_limit};
 use crate::identity::Identity;
@@ -149,6 +149,37 @@ impl Session {
                 return Ok(());
             }
             q = self.inner.wake.wait(q).expect("queues lock");
+        }
+    }
+
+    /// Like [`Session::wait_queue_below`], but gives up after `timeout`.
+    /// Returns `Ok(false)` on timeout, so a caller can check for its own stop
+    /// request while the peer is slow.
+    pub fn wait_queue_below_timeout(
+        &self,
+        stream: Stream,
+        n: usize,
+        timeout: Duration,
+    ) -> Result<bool, SendError> {
+        let deadline = Instant::now() + timeout;
+        let mut q = self.inner.queues.lock().expect("queues lock");
+        loop {
+            if q.closed {
+                return Err(SendError::Closed);
+            }
+            if q.streams[stream as usize].len() < n {
+                return Ok(true);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            q = self
+                .inner
+                .wake
+                .wait_timeout(q, left)
+                .expect("queues lock")
+                .0;
         }
     }
 

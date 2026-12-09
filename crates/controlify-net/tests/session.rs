@@ -216,3 +216,30 @@ fn close_completes_when_peer_stops_reading() {
     a.close();
     expect_closed_once(&arx, false);
 }
+
+#[test]
+fn wait_queue_below_timeout_reports_backlog() {
+    use controlify_net::msg::Stream;
+    let ((a, _arx), (_b, _brx)) = sessions();
+    assert_eq!(a.wait_queue_below_timeout(Stream::File, 1, WAIT), Ok(true));
+    // The peer never drains its events, so TCP backpressure keeps a backlog.
+    for i in 0..200 {
+        a.send(Msg::FileData {
+            id: 1,
+            bytes: vec![i as u8; 60 * 1024],
+        })
+        .unwrap();
+    }
+    let start = std::time::Instant::now();
+    let short = Duration::from_millis(200);
+    assert_eq!(
+        a.wait_queue_below_timeout(Stream::File, 1, short),
+        Ok(false)
+    );
+    assert!(start.elapsed() >= short);
+    a.close();
+    assert_eq!(
+        a.wait_queue_below_timeout(Stream::File, 1, short),
+        Err(SendError::Closed)
+    );
+}
