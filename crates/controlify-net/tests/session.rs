@@ -42,10 +42,12 @@ fn roundtrip_msgs() {
         Msg::Request {
             mode: Mode::FileTransfer,
             device_name: "A".into(),
+            os: "linux".into(),
         },
         Msg::Answer {
             accepted: false,
             reason: Some(RejectReason::Declined),
+            os: "macos".into(),
         },
         Msg::Key {
             hid_usage: 0x2c,
@@ -330,4 +332,12 @@ fn reset_before_start_closes_without_panic() {
     thread::sleep(Duration::from_millis(100));
     let (_a, arx) = Session::from_channel(client.unwrap());
     expect_closed_once(&arx, true);
+}
+
+#[test]
+fn session_peer_addr_is_loopback() {
+    let ((a, _arx), (b, _brx)) = sessions();
+    for s in [&a, &b] {
+        assert!(s.peer_addr().expect("peer addr").ip().is_loopback());
+    }
 }

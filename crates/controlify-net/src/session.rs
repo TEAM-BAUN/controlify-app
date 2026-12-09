@@ -201,6 +201,10 @@ impl Session {
         self.inner.remote_public
     }
 
+    pub fn peer_addr(&self) -> Option<SocketAddr> {
+        self.inner.socket.peer_addr().ok()
+    }
+
     /// Sends `Bye`, then closes the socket. Emits `Closed { by_peer: false }` locally.
     pub fn close(&self) {
         // Set before queueing Bye: the reader may see the socket close as soon as Bye is out.

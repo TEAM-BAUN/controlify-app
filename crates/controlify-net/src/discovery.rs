@@ -3,6 +3,7 @@
 //! Every instance announces `{proto, id, name, os, port, status}` once a second
 //! and lists the instances it hears. The sender's IP comes from the packet's
 //! source address. A peer is dropped after 3 s without an announcement.
+//! A hidden instance (not announcing) sends nothing but still listens.
 //! Announcements are unauthenticated hints; identity is verified in the handshake.
 
 use std::collections::BTreeMap;
@@ -62,10 +63,15 @@ struct Shared {
     target: SocketAddr,
     me: Mutex<Announce>,
     running: AtomicBool,
+    announcing: AtomicBool,
 }
 
 impl Shared {
+    /// Sends one announcement, unless stopped or hidden.
     fn announce(&self) {
+        if !self.running.load(Ordering::SeqCst) || !self.announcing.load(Ordering::SeqCst) {
+            return;
+        }
         let payload = serde_json::to_vec(&*self.me.lock().expect("announce lock"))
             .expect("Announce serializes");
         let _ = self.socket.send_to(&payload, self.target);
@@ -78,9 +84,13 @@ pub struct Discovery {
 
 impl Discovery {
     /// Broadcasts on the LAN from the standard discovery port.
-    pub fn start(me: Announce) -> io::Result<(Discovery, Receiver<BTreeMap<String, PeerInfo>>)> {
+    /// While `announcing` is false the instance only listens.
+    pub fn start(
+        me: Announce,
+        announcing: bool,
+    ) -> io::Result<(Discovery, Receiver<BTreeMap<String, PeerInfo>>)> {
         let target = SocketAddr::from((Ipv4Addr::BROADCAST, DISCOVERY_PORT));
-        Discovery::start_on(DISCOVERY_PORT, target, me)
+        Discovery::start_on(DISCOVERY_PORT, target, me, announcing)
     }
 
     /// Listens on `port` and announces to `target`; tests use loopback targets.
@@ -88,6 +98,7 @@ impl Discovery {
         port: u16,
         target: SocketAddr,
         me: Announce,
+        announcing: bool,
     ) -> io::Result<(Discovery, Receiver<BTreeMap<String, PeerInfo>>)> {
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         socket.set_reuse_address(true)?;
@@ -104,6 +115,7 @@ impl Discovery {
             target,
             me: Mutex::new(me),
             running: AtomicBool::new(true),
+            announcing: AtomicBool::new(announcing),
         });
         // One slot: a slow app sees the latest list, never a growing backlog.
         let (tx, rx) = mpsc::sync_channel(1);
@@ -121,10 +133,13 @@ impl Discovery {
 
     pub fn set_status(&self, status: PeerStatus) {
         self.shared.me.lock().expect("announce lock").status = status;
-        // A stopped (hidden) device must stay silent.
-        if self.shared.running.load(Ordering::SeqCst) {
-            self.shared.announce();
-        }
+        self.shared.announce();
+    }
+
+    /// Shows or hides this device; a hidden device still lists the others.
+    pub fn set_announcing(&self, on: bool) {
+        self.shared.announcing.store(on, Ordering::SeqCst);
+        self.shared.announce();
     }
 
     pub fn stop(&self) {

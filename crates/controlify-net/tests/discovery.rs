@@ -38,8 +38,8 @@ fn wait_for(rx: &Receiver<Peers>, timeout: Duration, pred: impl Fn(&Peers) -> bo
 #[test]
 fn two_instances_see_each_other() {
     let (pa, pb) = (45_111, 45_112);
-    let (a, arx) = Discovery::start_on(pa, local(pb), me("aaaa", 1)).unwrap();
-    let (_b, brx) = Discovery::start_on(pb, local(pa), me("bbbb", 2)).unwrap();
+    let (a, arx) = Discovery::start_on(pa, local(pb), me("aaaa", 1), true).unwrap();
+    let (_b, brx) = Discovery::start_on(pb, local(pa), me("bbbb", 2), true).unwrap();
 
     let seen_by_a = wait_for(&arx, Duration::from_secs(5), |p| p.contains_key("bbbb"));
     let b = &seen_by_a["bbbb"];
@@ -58,8 +58,8 @@ fn two_instances_see_each_other() {
 #[test]
 fn peer_expires() {
     let (pa, pb) = (45_121, 45_122);
-    let (a, _arx) = Discovery::start_on(pa, local(pb), me("aaaa", 1)).unwrap();
-    let (_b, brx) = Discovery::start_on(pb, local(pa), me("bbbb", 2)).unwrap();
+    let (a, _arx) = Discovery::start_on(pa, local(pb), me("aaaa", 1), true).unwrap();
+    let (_b, brx) = Discovery::start_on(pb, local(pa), me("bbbb", 2), true).unwrap();
     wait_for(&brx, Duration::from_secs(5), |p| p.contains_key("aaaa"));
     a.stop();
     wait_for(&brx, Duration::from_millis(4_500), |p| {
@@ -70,7 +70,7 @@ fn peer_expires() {
 #[test]
 fn garbage_announce_ignored() {
     let (pa, nowhere) = (45_131, 45_139);
-    let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1)).unwrap();
+    let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1), true).unwrap();
     let raw = UdpSocket::bind("127.0.0.1:0").unwrap();
     raw.send_to(b"not json", local(pa)).unwrap();
     // Larger than the 4096-byte read buffer (macOS caps datagrams near 9216).
@@ -82,7 +82,7 @@ fn garbage_announce_ignored() {
 #[test]
 fn incompatible_flagged() {
     let (pa, nowhere) = (45_141, 45_149);
-    let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1)).unwrap();
+    let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1), true).unwrap();
     let mut old = me("old1", 9);
     old.proto = 1;
     let raw = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -96,7 +96,7 @@ fn incompatible_flagged() {
 fn own_announce_ignored() {
     let pa = 45_151;
     // Targets its own port: it must not list itself.
-    let (_a, arx) = Discovery::start_on(pa, local(pa), me("aaaa", 1)).unwrap();
+    let (_a, arx) = Discovery::start_on(pa, local(pa), me("aaaa", 1), true).unwrap();
     assert!(arx.recv_timeout(Duration::from_millis(1_500)).is_err());
 }
 
@@ -123,7 +123,7 @@ fn drain(rx: &Receiver<Peers>, window: Duration) -> (usize, Peers) {
 fn per_ip_cap_enforced() {
     use controlify_net::discovery::MAX_PEERS_PER_IP;
     let (pa, nowhere) = (45_161, 45_169);
-    let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1)).unwrap();
+    let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1), true).unwrap();
     // One source IP claiming many ids cannot crowd out other peers.
     flood(pa, (0..100).map(|i| me(&format!("p{i}"), 1)));
     let (count, last) = drain(&arx, Duration::from_millis(1_500));
@@ -135,7 +135,7 @@ fn per_ip_cap_enforced() {
 #[test]
 fn long_fields_rejected() {
     let (pa, nowhere) = (45_171, 45_179);
-    let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1)).unwrap();
+    let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1), true).unwrap();
     let mut long = me("long", 1);
     long.name = "n".repeat(200);
     flood(pa, std::iter::once(long));
@@ -149,7 +149,7 @@ fn set_status_after_stop_is_silent() {
     watcher
         .set_read_timeout(Some(Duration::from_millis(500)))
         .unwrap();
-    let (a, _arx) = Discovery::start_on(pa, local(pb), me("aaaa", 1)).unwrap();
+    let (a, _arx) = Discovery::start_on(pa, local(pb), me("aaaa", 1), true).unwrap();
     a.stop();
     // Let the announce thread see the flag; earlier announces say Available.
     std::thread::sleep(Duration::from_millis(1_200));
@@ -159,4 +159,19 @@ fn set_status_after_stop_is_silent() {
         let got: Announce = serde_json::from_slice(&buf[..n]).unwrap();
         assert_eq!(got.status, PeerStatus::Available, "announced after stop");
     }
+}
+
+#[test]
+fn hidden_discovery_sends_nothing() {
+    let (pa, pb) = (45_115, 45_116);
+    let (a, _arx) = Discovery::start_on(pa, local(pb), me("aaaa", 1), false).unwrap();
+    let (_b, brx) = Discovery::start_on(pb, local(pa), me("bbbb", 2), true).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(2_500);
+    while let Ok(peers) = brx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        assert!(!peers.contains_key("aaaa"), "hidden instance announced");
+    }
+    a.set_announcing(true);
+    wait_for(&brx, Duration::from_millis(2_500), |p| {
+        p.contains_key("aaaa")
+    });
 }

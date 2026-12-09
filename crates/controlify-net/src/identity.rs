@@ -76,10 +76,14 @@ impl Identity {
     }
 }
 
-/// Short, stable device ID: first 5 bytes of BLAKE2s-256(public key) as hex.
+/// Short, stable device ID: first 40 bits of BLAKE2s-256(public key) as
+/// 8 Crockford base32 characters. The app displays it as `XXXX-XXXX`.
 pub fn device_id(public: &[u8; 32]) -> String {
-    Blake2s256::digest(public)[..5]
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let bits = Blake2s256::digest(public)[..5]
         .iter()
-        .map(|b| format!("{b:02x}"))
+        .fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
+    (0..8)
+        .map(|i| char::from(ALPHABET[((bits >> (35 - 5 * i)) & 31) as usize]))
         .collect()
 }

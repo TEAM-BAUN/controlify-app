@@ -1,14 +1,18 @@
-use controlify_net::msg::{Codec, Mode, MonitorInfo, MouseButton, Msg, RejectReason, Stream};
+use controlify_net::msg::{
+    Codec, Mode, MonitorInfo, MouseButton, Msg, Quality, RejectReason, Stream, ViewOnlyReason,
+};
 
 fn all_variants() -> Vec<Msg> {
     vec![
         Msg::Request {
             mode: Mode::RemoteControl,
             device_name: "Studio Mac".into(),
+            os: "macos".into(),
         },
         Msg::Answer {
             accepted: false,
             reason: Some(RejectReason::Busy),
+            os: "windows".into(),
         },
         Msg::MouseMove {
             monitor: 1,
@@ -55,6 +59,10 @@ fn all_variants() -> Vec<Msg> {
         Msg::FileCancel { id: 7 },
         Msg::Bye,
         Msg::Ping,
+        Msg::ViewOnly {
+            reason: Some(ViewOnlyReason::User),
+        },
+        Msg::Quality(Quality::Low),
     ]
 }
 
@@ -84,4 +92,17 @@ fn stream_mapping() {
 #[test]
 fn decode_garbage_is_err() {
     assert!(Msg::decode(&[0xff; 7]).is_err());
+}
+
+#[test]
+fn view_only_and_quality_are_control() {
+    let msgs = [
+        Msg::ViewOnly {
+            reason: Some(ViewOnlyReason::Unsupported),
+        },
+        Msg::Quality(Quality::High),
+    ];
+    for m in msgs {
+        assert_eq!(m.stream(), Stream::Control, "variant {m:?}");
+    }
 }

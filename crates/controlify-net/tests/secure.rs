@@ -100,13 +100,15 @@ fn key_file_is_0600() {
 }
 
 #[test]
-fn device_id_is_10_hex() {
+fn device_id_is_8_crockford() {
     let id = device_id(&Identity::generate().public());
-    assert_eq!(id.len(), 10);
+    assert_eq!(id.len(), 8);
     assert!(
         id.chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            .all(|c| "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c))
     );
+    let fixed: [u8; 32] = std::array::from_fn(|i| i as u8);
+    assert_eq!(device_id(&fixed), "0P15C1YQ");
 }
 
 use blake2::{Blake2s256, Digest};

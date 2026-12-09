@@ -112,6 +112,7 @@ fn accept_loop(shared: &Arc<Shared>, socket: &TcpListener, tx: &SyncSender<Incom
                 let _ = session.send(Msg::Answer {
                     accepted: false,
                     reason: Some(RejectReason::Busy),
+                    os: std::env::consts::OS.into(),
                 });
                 session.close();
                 return;

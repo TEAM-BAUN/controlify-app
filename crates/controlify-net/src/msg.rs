@@ -52,15 +52,31 @@ pub enum Codec {
     Jpeg,
 }
 
+/// Why the controlled side accepts no input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ViewOnlyReason {
+    User,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Quality {
+    Auto,
+    High,
+    Low,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Msg {
     Request {
         mode: Mode,
         device_name: String,
+        os: String,
     },
     Answer {
         accepted: bool,
         reason: Option<RejectReason>,
+        os: String,
     },
     /// Coordinates are normalized to 0..=1 within the given monitor.
     MouseMove {
@@ -114,6 +130,10 @@ pub enum Msg {
     /// Keep-alive the writer sends when idle; never reaches the app.
     /// Appended last: postcard encodes variants by index.
     Ping,
+    ViewOnly {
+        reason: Option<ViewOnlyReason>,
+    },
+    Quality(Quality),
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

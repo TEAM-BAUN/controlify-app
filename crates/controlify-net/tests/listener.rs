@@ -39,6 +39,7 @@ fn busy_reject() {
         SessionEvent::Msg(Msg::Answer {
             accepted: false,
             reason: Some(RejectReason::Busy),
+            os: std::env::consts::OS.into(),
         })
     );
     assert_eq!(
