@@ -95,32 +95,43 @@ fn control_overtakes_file_backlog() {
 fn frame_latest_wins() {
     // Frames flow from the target (responder) to the controller (initiator).
     let ((_a, brx), (a, _arx)) = sessions();
-    // 4 MB frames keep the writer busy, so frames sent meanwhile replace the
-    // waiting one instead of queueing.
-    let frames: Vec<Msg> = (1..=10)
-        .map(|n| Msg::Frame {
+    // The controller drains nothing yet: 64 keys fill its event queue, its reader
+    // stops, and the target's writer blocks inside a 4 MB frame once the TCP
+    // buffers fill. Frames sent meanwhile must replace the waiting one, whatever
+    // the scheduler does.
+    let key = Msg::Key {
+        hid_usage: 0x04,
+        down: true,
+    };
+    for _ in 0..64 {
+        a.send(key.clone()).unwrap();
+    }
+    for n in 1..=10 {
+        a.send(Msg::Frame {
             monitor: n,
             codec: Codec::Jpeg,
             width: 1920,
             height: 1080,
             data: vec![n as u8; 4 * 1024 * 1024],
         })
-        .collect();
-    for f in frames {
-        a.send(f).unwrap();
+        .unwrap();
     }
 
     let mut received = vec![];
-    while let Ok(SessionEvent::Msg(Msg::Frame { monitor, .. })) =
-        brx.recv_timeout(Duration::from_millis(1500))
-    {
-        received.push(monitor);
-        if monitor == 10 {
-            break;
+    loop {
+        // Only a hang guard: a debug build on a busy CPU decodes 4 MB frames slowly.
+        match brx.recv_timeout(Duration::from_secs(30)).expect("event") {
+            SessionEvent::Msg(Msg::Frame { monitor, .. }) => {
+                received.push(monitor);
+                if monitor == 10 {
+                    break;
+                }
+            }
+            SessionEvent::Msg(Msg::Key { .. }) => {}
+            other => panic!("unexpected {other:?}"),
         }
     }
     assert!(received.len() < 10, "received {received:?}");
-    assert_eq!(received.last(), Some(&10));
 }
 
 #[test]
@@ -204,9 +215,19 @@ fn oversized_clipboard_received_closes() {
 
 #[test]
 fn close_completes_when_peer_stops_reading() {
+    use controlify_net::chunk::split;
+    use controlify_net::msg::Stream;
     let (a, b) = channels();
     // B never reads: A's writer blocks once the TCP buffers fill.
-    let (_a_peer_reader, _a_peer_writer) = b.into_split();
+    let (_b_reader, mut b_writer) = b.into_split();
+    // B still pings like a live session; otherwise A's 5 s silent-peer timeout
+    // closes the session (by_peer) before close() when the sends below are slow.
+    thread::spawn(move || {
+        let ping = split(Stream::Control, &Msg::Ping.encode()).remove(0);
+        while b_writer.send(&ping).is_ok() {
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
     let (a, arx) = Session::from_channel(a);
     for i in 0..800 {
         a.send(Msg::FileData {
