@@ -26,6 +26,10 @@ const MAX_CLIPBOARD: usize = 1024 * 1024;
 const EVENT_QUEUE: usize = 64;
 /// How long `close()` waits for `Bye` to go out before closing the socket anyway.
 const CLOSE_GRACE: Duration = Duration::from_millis(500);
+/// The writer sends `Ping` after this long without sending anything.
+const HEARTBEAT: Duration = Duration::from_secs(1);
+/// A peer silent for this long (no data, no `Ping`) is treated as gone.
+const PEER_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
@@ -88,6 +92,10 @@ impl Session {
 
     pub fn from_channel(ch: SecureChannel) -> (Session, Receiver<SessionEvent>) {
         let socket = ch.try_clone_stream().expect("clone TCP stream");
+        // Shared by every handle of the socket, so the reader's `recv` fails after a silent peer.
+        socket
+            .set_read_timeout(Some(PEER_TIMEOUT))
+            .expect("set read timeout");
         let inner = Arc::new(Inner {
             queues: Mutex::default(),
             wake: Condvar::new(),
@@ -207,23 +215,30 @@ impl Session {
 }
 
 fn write_loop(inner: &Inner, mut writer: SecureWriter) {
+    let ping = split(Stream::Control, &Msg::Ping.encode()).remove(0);
     loop {
         let (chunk, bye_sent) = {
             let mut q = inner.queues.lock().expect("queues lock");
+            let idle_since = Instant::now();
             loop {
                 if q.closed {
                     return;
                 }
-                if q.streams.iter().any(|s| !s.is_empty()) {
+                let left = HEARTBEAT.saturating_sub(idle_since.elapsed());
+                if left.is_zero() || q.streams.iter().any(|s| !s.is_empty()) {
                     break;
                 }
-                q = inner.wake.wait(q).expect("queues lock");
+                q = inner.wake.wait_timeout(q, left).expect("queues lock").0;
             }
-            let queue = q
-                .streams
-                .iter_mut()
-                .find(|s| !s.is_empty())
-                .expect("a non-empty stream");
+            // All queues empty, so no message is half sent and a Ping chunk cannot interleave.
+            let Some(queue) = q.streams.iter_mut().find(|s| !s.is_empty()) else {
+                drop(q);
+                if writer.send(&ping).is_err() {
+                    inner.shut();
+                    return;
+                }
+                continue;
+            };
             let front = queue.front_mut().expect("non-empty queue");
             front.started = true;
             let chunk = front
@@ -269,7 +284,7 @@ fn read_loop(
         if msg == Msg::Bye {
             break;
         }
-        if inner.closing_locally.load(Ordering::SeqCst) {
+        if msg == Msg::Ping || inner.closing_locally.load(Ordering::SeqCst) {
             continue;
         }
         if events.send(SessionEvent::Msg(msg)).is_err() {

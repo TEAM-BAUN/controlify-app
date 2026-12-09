@@ -111,6 +111,9 @@ pub enum Msg {
         id: u32,
     },
     Bye,
+    /// Keep-alive the writer sends when idle; never reaches the app.
+    /// Appended last: postcard encodes variants by index.
+    Ping,
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

@@ -271,3 +271,41 @@ fn initiator_receives_frames() {
     b.send(frame(1)).unwrap();
     assert_eq!(next_msg(&arx), frame(1));
 }
+
+#[test]
+fn silent_peer_times_out() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        handshake_responder(s, &Identity::generate()).unwrap()
+    });
+    let client = handshake_initiator(TcpStream::connect(addr).unwrap(), &Identity::generate());
+    // The peer finishes the handshake, then never reads or writes again.
+    let _silent: SecureChannel = server.join().unwrap();
+    let (_a, arx) = Session::from_channel(client.unwrap());
+    match arx.recv_timeout(Duration::from_secs(6)) {
+        Ok(SessionEvent::Closed { by_peer }) => assert!(by_peer),
+        other => panic!("expected Closed within 6 s, got {other:?}"),
+    }
+}
+
+#[test]
+fn ping_is_not_an_event() {
+    let ((a, arx), (b, brx)) = sessions();
+    // Longer than the peer timeout: an idle healthy session must stay open.
+    let idle = Duration::from_secs(6);
+    for rx in [&arx, &brx] {
+        if let Ok(e) = rx.recv_timeout(idle / 2) {
+            panic!("idle session emitted {e:?}");
+        }
+    }
+    let key = Msg::Key {
+        hid_usage: 0x04,
+        down: true,
+    };
+    a.send(key.clone()).unwrap();
+    assert_eq!(next_msg(&brx), key);
+    b.send(key.clone()).unwrap();
+    assert_eq!(next_msg(&arx), key);
+}

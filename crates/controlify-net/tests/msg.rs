@@ -54,6 +54,7 @@ fn all_variants() -> Vec<Msg> {
         Msg::FileEnd { id: 7 },
         Msg::FileCancel { id: 7 },
         Msg::Bye,
+        Msg::Ping,
     ]
 }
 
