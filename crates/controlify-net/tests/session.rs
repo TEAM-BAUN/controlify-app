@@ -309,3 +309,25 @@ fn ping_is_not_an_event() {
     b.send(key.clone()).unwrap();
     assert_eq!(next_msg(&arx), key);
 }
+
+#[test]
+fn reset_before_start_closes_without_panic() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        let raw = s.try_clone().unwrap();
+        let ch = handshake_responder(s, &Identity::generate()).unwrap();
+        // Linger 0: closing sends RST instead of FIN.
+        socket2::SockRef::from(&raw)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        drop(ch);
+        drop(raw);
+    });
+    let client = handshake_initiator(TcpStream::connect(addr).unwrap(), &Identity::generate());
+    server.join().unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let (_a, arx) = Session::from_channel(client.unwrap());
+    expect_closed_once(&arx, true);
+}

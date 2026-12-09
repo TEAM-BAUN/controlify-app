@@ -93,9 +93,10 @@ impl Session {
     pub fn from_channel(ch: SecureChannel) -> (Session, Receiver<SessionEvent>) {
         let socket = ch.try_clone_stream().expect("clone TCP stream");
         // Shared by every handle of the socket, so the reader's `recv` fails after a silent peer.
-        socket
-            .set_read_timeout(Some(PEER_TIMEOUT))
-            .expect("set read timeout");
+        // macOS rejects it once the peer has reset; the session then just closes.
+        if socket.set_read_timeout(Some(PEER_TIMEOUT)).is_err() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
         let inner = Arc::new(Inner {
             queues: Mutex::default(),
             wake: Condvar::new(),
