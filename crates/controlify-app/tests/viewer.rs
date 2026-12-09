@@ -581,3 +581,31 @@ fn toolbar_fits_the_minimum_width(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// At full width in Turkish the Quality box fits "Kalite: Otomatik" instead
+/// of truncating it in the Figma 140 px box.
+#[gpui_kit::test]
+fn quality_label_fits_at_full_width_in_turkish(cx: &mut TestAppContext) {
+    let o = open(cx);
+    cx.update(|cx| cx.set_global(I18n(Lang::Tr)));
+    VisualTestContext::from_window(o.window.into(), cx).simulate_resize(size(px(1280.), px(800.)));
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Only the Select's "input" box is test-visible; its title gets the box
+        // minus 2 × 10 px padding, 2 × 1 px border, 4 px gap and the 16 px caret.
+        let input = window.within("quality").find("input").bounds();
+        let title = input.size.width - px(42.);
+        let text: gpui_kit::SharedString = "Kalite: Otomatik".into();
+        let run = window.text_style().to_run(text.len());
+        let font_size = gpui_kit::rems(0.875).to_pixels(window.rem_size());
+        let needed = window
+            .text_system()
+            .shape_line(text, font_size, &[run], None)
+            .width;
+        assert!(
+            title >= needed,
+            "title {title:?} narrower than its label {needed:?}"
+        );
+    })
+    .unwrap();
+}

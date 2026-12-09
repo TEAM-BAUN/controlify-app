@@ -65,6 +65,28 @@ impl SelectItem for QualityItem {
     }
 }
 
+/// The full-width Quality box (Figma 140 px) grows to fit its longest
+/// "Quality: <label>" in the current language ("Kalite: Otomatik").
+fn quality_width(window: &Window, cx: &App) -> Pixels {
+    // The Select's chrome: 2 × 10 px padding, 2 × 1 px border, 4 px gap, 16 px caret.
+    const CHROME: Pixels = px(42.);
+    let style = window.text_style();
+    let size = gpui_kit::rems(0.875).to_pixels(window.rem_size());
+    let prefix = format!("{}: ", t(cx, Text::Quality));
+    let widest = quality_items(cx)
+        .into_iter()
+        .map(|q| {
+            let text: SharedString = format!("{prefix}{}", q.label).into();
+            let run = style.to_run(text.len());
+            window
+                .text_system()
+                .shape_line(text, size, &[run], None)
+                .width
+        })
+        .fold(px(0.), Pixels::max);
+    (widest + CHROME).ceil().max(px(140.))
+}
+
 /// Auto, High, Low in the current language (also the Settings default).
 pub(crate) fn quality_items(cx: &App) -> Vec<QualityItem> {
     [
@@ -354,6 +376,7 @@ impl ViewerHeader {
         &self,
         name: &str,
         compact: bool,
+        quality_w: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let model = self.model.read(cx);
@@ -437,17 +460,14 @@ impl ViewerHeader {
                 )
             })
             .child(
-                div()
-                    .flex_none()
-                    .w(px(if compact { 112. } else { 140. }))
-                    .child(
-                        Select::new(&self.quality_select)
-                            .id("quality")
-                            .when(!compact, |this| {
-                                this.title_prefix(format!("{}: ", t(cx, Text::Quality)))
-                            })
-                            .accessibility_label(t(cx, Text::Quality)),
-                    ),
+                div().flex_none().w(quality_w).child(
+                    Select::new(&self.quality_select)
+                        .id("quality")
+                        .when(!compact, |this| {
+                            this.title_prefix(format!("{}: ", t(cx, Text::Quality)))
+                        })
+                        .accessibility_label(t(cx, Text::Quality)),
+                ),
             )
             .when(!compact && (!unsupported || clipboard), |this| {
                 this.child(divider())
@@ -515,6 +535,11 @@ impl Render for ViewerHeader {
         // The header is cached, but a cached view renders again when its
         // bounds change, so a resize reaches this.
         let compact = window.viewport_size().width < COMPACT_TOOLBAR_BELOW;
+        let quality_w = if compact {
+            px(112.)
+        } else {
+            quality_width(window, cx)
+        };
         // The window outlives its session until `SessionEnded` closes it.
         let name = self
             .model
@@ -526,7 +551,7 @@ impl Render for ViewerHeader {
             .w_full()
             .flex_none()
             .child(self.render_title_bar(&name, cx))
-            .child(self.render_toolbar(&name, compact, cx))
+            .child(self.render_toolbar(&name, compact, quality_w, cx))
     }
 }
 
