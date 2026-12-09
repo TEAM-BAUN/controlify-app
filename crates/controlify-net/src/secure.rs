@@ -87,9 +87,15 @@ pub struct SecureChannel {
     transport: TransportState,
     remote_public: [u8; 32],
     sas: String,
+    initiator: bool,
 }
 
 impl SecureChannel {
+    /// True on the side that opened the connection (the controller).
+    pub fn is_initiator(&self) -> bool {
+        self.initiator
+    }
+
     pub fn remote_public(&self) -> [u8; 32] {
         self.remote_public
     }
@@ -268,6 +274,7 @@ fn handshake(mut stream: TcpStream, id: &Identity, initiator: bool) -> io::Resul
         transport,
         remote_public,
         sas,
+        initiator,
     })
 }
 

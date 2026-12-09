@@ -127,8 +127,9 @@ struct Rig {
 
 fn rig_with(fake: FakeCapture) -> Rig {
     let (a, b) = channels();
-    let (local, _local_events) = Session::from_channel(a);
-    let (peer, events) = Session::from_channel(b);
+    // The target (responder) streams frames to the controller (initiator).
+    let (local, _local_events) = Session::from_channel(b);
+    let (peer, events) = Session::from_channel(a);
     let f = fake.clone();
     let (app_tx, app) = mpsc::channel();
     let streamer = FrameStreamer::start(

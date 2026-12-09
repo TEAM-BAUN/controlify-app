@@ -91,7 +91,8 @@ fn control_overtakes_file_backlog() {
 
 #[test]
 fn frame_latest_wins() {
-    let ((a, _arx), (_b, brx)) = sessions();
+    // Frames flow from the target (responder) to the controller (initiator).
+    let ((_a, brx), (a, _arx)) = sessions();
     // 4 MB frames keep the writer busy, so frames sent meanwhile replace the
     // waiting one instead of queueing.
     let frames: Vec<Msg> = (1..=10)
@@ -242,4 +243,31 @@ fn wait_queue_below_timeout_reports_backlog() {
         a.wait_queue_below_timeout(Stream::File, 1, short),
         Err(SendError::Closed)
     );
+}
+
+fn frame(monitor: u32) -> Msg {
+    Msg::Frame {
+        monitor,
+        codec: Codec::Jpeg,
+        width: 1,
+        height: 1,
+        data: vec![0u8; 16],
+    }
+}
+
+#[test]
+fn responder_rejects_frame() {
+    let ((a, _arx), (_b, brx)) = sessions();
+    a.send(frame(1)).unwrap();
+    match brx.recv_timeout(WAIT).expect("event") {
+        SessionEvent::Closed { by_peer } => assert!(by_peer),
+        other => panic!("responder got {other:?}"),
+    }
+}
+
+#[test]
+fn initiator_receives_frames() {
+    let ((_a, arx), (b, _brx)) = sessions();
+    b.send(frame(1)).unwrap();
+    assert_eq!(next_msg(&arx), frame(1));
 }

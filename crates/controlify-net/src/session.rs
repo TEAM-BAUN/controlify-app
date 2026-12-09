@@ -96,12 +96,13 @@ impl Session {
             sas: ch.sas(),
             remote_public: ch.remote_public(),
         });
+        let initiator = ch.is_initiator();
         let (reader, writer) = ch.into_split();
         let (events, rx) = mpsc::sync_channel(EVENT_QUEUE);
         let w = inner.clone();
         thread::spawn(move || write_loop(&w, writer));
         let r = inner.clone();
-        thread::spawn(move || read_loop(&r, reader, events));
+        thread::spawn(move || read_loop(&r, reader, events, initiator));
         (Session { inner }, rx)
     }
 
@@ -248,13 +249,18 @@ fn write_loop(inner: &Inner, mut writer: SecureWriter) {
     }
 }
 
-fn read_loop(inner: &Inner, mut reader: SecureReader, events: SyncSender<SessionEvent>) {
+fn read_loop(
+    inner: &Inner,
+    mut reader: SecureReader,
+    events: SyncSender<SessionEvent>,
+    initiator: bool,
+) {
     let mut reassembler = Reassembler::new();
     while let Ok(chunk) = reader.recv() {
         let msg = match reassembler.push(&chunk) {
             Ok(Some((stream, bytes))) => match Msg::decode(&bytes) {
                 // A message on a foreign stream would bypass that stream's size limit.
-                Ok(msg) if msg.stream() == stream && within_limits(&msg) => msg,
+                Ok(msg) if msg.stream() == stream && within_limits(&msg, initiator) => msg,
                 _ => break,
             },
             Ok(None) => continue,
@@ -276,9 +282,11 @@ fn read_loop(inner: &Inner, mut reader: SecureReader, events: SyncSender<Session
     let _ = events.send(SessionEvent::Closed { by_peer });
 }
 
-fn within_limits(msg: &Msg) -> bool {
+fn within_limits(msg: &Msg, initiator: bool) -> bool {
     match msg {
         Msg::Clipboard { text } => text.len() <= MAX_CLIPBOARD,
+        // Only the target streams its screen; a frame sent to the target is hostile.
+        Msg::Frame { .. } => initiator,
         _ => true,
     }
 }
