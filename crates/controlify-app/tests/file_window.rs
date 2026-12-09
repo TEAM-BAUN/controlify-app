@@ -233,3 +233,46 @@ fn rate_is_computed(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn many_files_scroll_inside_the_window(cx: &mut TestAppContext) {
+    let o = open(cx);
+    for id in 1..=30 {
+        apply(&o, queued(id, 1_000, true), cx);
+    }
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let list = window.find("outgoing").bounds();
+        assert!(
+            list.bottom() <= px(700.),
+            "list ends at {:?}",
+            list.bottom()
+        );
+        // Rows keep their height and scroll instead of shrinking.
+        let row = window.find("file-1").bounds();
+        assert!(
+            row.size.height >= px(48.),
+            "row is {:?} tall",
+            row.size.height
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn chosen_files_are_sent(cx: &mut TestAppContext) {
+    let o = open(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, b"a").unwrap();
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("choose-files", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let chosen = file.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    cx.run_until_parked();
+    assert_eq!(o.port.sent(), vec![RuntimeCommand::SendFiles(vec![file])]);
+}

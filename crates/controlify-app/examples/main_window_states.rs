@@ -223,8 +223,8 @@ fn open_files(model: &gpui_kit::Entity<AppModel>, cx: &mut App) {
                 .timer(Duration::from_millis(100))
                 .await;
             // 48 MB/s out, 52 MB/s in.
-            sent += 4_800_000;
-            received += 5_200_000;
+            sent = (sent + 4_800_000) % 3_400_000_000;
+            received = (received + 5_200_000) % 1_800_000_000;
             model.update(cx, |m, cx| {
                 for (id, done) in [(1, sent), (2, received)] {
                     let update = FileUpdate::Progress { id, done };

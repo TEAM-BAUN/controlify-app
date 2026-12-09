@@ -309,6 +309,7 @@ fn file_list(
     (!rows.is_empty()).then(|| {
         v_flex()
             .id(id)
+            .test_support()
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
