@@ -99,3 +99,44 @@ fn own_announce_ignored() {
     let (_a, arx) = Discovery::start_on(pa, local(pa), me("aaaa", 1)).unwrap();
     assert!(arx.recv_timeout(Duration::from_millis(1_500)).is_err());
 }
+
+fn flood(port: u16, announces: impl Iterator<Item = Announce>) {
+    let raw = UdpSocket::bind("127.0.0.1:0").unwrap();
+    for a in announces {
+        raw.send_to(&serde_json::to_vec(&a).unwrap(), local(port))
+            .unwrap();
+    }
+}
+
+/// Collects every list emitted within `window`, returning the count and the last one.
+fn drain(rx: &Receiver<Peers>, window: Duration) -> (usize, Peers) {
+    let deadline = Instant::now() + window;
+    let (mut count, mut last) = (0, Peers::new());
+    while let Ok(p) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        count += 1;
+        last = p;
+    }
+    (count, last)
+}
+
+#[test]
+fn peer_cap_enforced() {
+    use controlify_net::discovery::MAX_PEERS;
+    let (pa, nowhere) = (45_161, 45_169);
+    let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1)).unwrap();
+    flood(pa, (0..MAX_PEERS + 40).map(|i| me(&format!("p{i}"), 1)));
+    let (count, last) = drain(&arx, Duration::from_millis(1_500));
+    assert_eq!(last.len(), MAX_PEERS);
+    // Throttled to one list per tick, not one per packet.
+    assert!(count <= 8, "{count} lists emitted for one burst");
+}
+
+#[test]
+fn long_fields_rejected() {
+    let (pa, nowhere) = (45_171, 45_179);
+    let (_a, arx) = Discovery::start_on(pa, local(nowhere), me("aaaa", 1)).unwrap();
+    let mut long = me("long", 1);
+    long.name = "n".repeat(200);
+    flood(pa, std::iter::once(long));
+    assert!(arx.recv_timeout(Duration::from_millis(1_500)).is_err());
+}

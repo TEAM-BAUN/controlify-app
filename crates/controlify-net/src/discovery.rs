@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,8 +22,12 @@ use crate::msg::PROTO_VERSION;
 pub const DISCOVERY_PORT: u16 = 54545;
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1);
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
-const READ_TICK: Duration = Duration::from_millis(500);
+const READ_TICK: Duration = Duration::from_millis(250);
 const MAX_PACKET: usize = 4096;
+/// Peers tracked at once; announcements from new ids beyond this are ignored.
+pub const MAX_PEERS: usize = 64;
+/// Longest accepted `id`, `name` or `os`, in bytes.
+const MAX_FIELD: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PeerStatus {
@@ -99,7 +103,8 @@ impl Discovery {
             me: Mutex::new(me),
             running: AtomicBool::new(true),
         });
-        let (tx, rx) = mpsc::channel();
+        // One slot: a slow app sees the latest list, never a growing backlog.
+        let (tx, rx) = mpsc::sync_channel(1);
         let s = shared.clone();
         thread::spawn(move || {
             while s.running.load(Ordering::SeqCst) {
@@ -122,10 +127,11 @@ impl Discovery {
     }
 }
 
-fn listen_loop(shared: &Shared, tx: &Sender<BTreeMap<String, PeerInfo>>) {
+fn listen_loop(shared: &Shared, tx: &SyncSender<BTreeMap<String, PeerInfo>>) {
     let my_id = shared.me.lock().expect("announce lock").id.clone();
     let mut seen: BTreeMap<String, (PeerInfo, Instant)> = BTreeMap::new();
     let mut last_emitted = BTreeMap::new();
+    let mut last_emit = Instant::now() - READ_TICK;
     // One byte more than the limit, so oversized packets are detectable.
     let mut buf = vec![0u8; MAX_PACKET + 1];
     while shared.running.load(Ordering::SeqCst) {
@@ -133,6 +139,8 @@ fn listen_loop(shared: &Shared, tx: &Sender<BTreeMap<String, PeerInfo>>) {
             && n <= MAX_PACKET
             && let Ok(a) = serde_json::from_slice::<Announce>(&buf[..n])
             && a.id != my_id
+            && [&a.id, &a.name, &a.os].iter().all(|f| f.len() <= MAX_FIELD)
+            && (seen.contains_key(&a.id) || seen.len() < MAX_PEERS)
         {
             let info = PeerInfo {
                 ip: from.ip(),
@@ -145,15 +153,23 @@ fn listen_loop(shared: &Shared, tx: &Sender<BTreeMap<String, PeerInfo>>) {
             seen.insert(a.id, (info, Instant::now()));
         }
         seen.retain(|_, (_, at)| at.elapsed() < PEER_TIMEOUT);
+        // At most one list per tick, however many packets arrive.
+        if last_emit.elapsed() < READ_TICK {
+            continue;
+        }
         let snapshot: BTreeMap<String, PeerInfo> = seen
             .iter()
             .map(|(id, (info, _))| (id.clone(), info.clone()))
             .collect();
         if snapshot != last_emitted {
-            if tx.send(snapshot.clone()).is_err() {
-                return;
+            match tx.try_send(snapshot.clone()) {
+                Ok(()) => {
+                    last_emitted = snapshot;
+                    last_emit = Instant::now();
+                }
+                Err(TrySendError::Full(_)) => {} // retried next tick
+                Err(TrySendError::Disconnected(_)) => return,
             }
-            last_emitted = snapshot;
         }
     }
 }
