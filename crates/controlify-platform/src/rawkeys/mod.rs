@@ -1,11 +1,12 @@
 //! Physical keys for the viewer. GPUI drops native key codes, so a per-OS
 //! listener reads them next to GPUI: macOS `NSEvent` local monitor, Windows
-//! window subclass, X11 XInput2 raw events. Codes are in [`os_key`]'s space;
+//! `WH_GETMESSAGE` hook, X11 XInput2 raw events. Codes are in [`os_key`]'s space;
 //! [`hid_from_os`] turns them into HID usages.
 //!
 //! [`os_key`]: crate::keymap::os_key
 //! [`hid_from_os`]: crate::keymap::hid_from_os
 
+use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -38,17 +39,19 @@ pub struct RawKey {
 
 type OnKey = Box<dyn FnMut(RawKey) + Send>;
 
-/// A running key listener. Dropping it removes the hook; on macOS and
-/// Windows drop it on the thread that started it (the window's thread).
+/// A running key listener. Dropping it removes the hook. Not `Send` on any
+/// OS: it is started and dropped on the window's thread.
 pub struct RawKeyListener {
     _hook: imp::Hook,
+    _not_send: PhantomData<*const ()>,
 }
 
 impl RawKeyListener {
     /// Delivers keys only while `active` is true; while active, swallows them
     /// locally where the OS allows (macOS, Windows). macOS and Windows must be
-    /// called on the window's thread. Wayland, other handles and GPUI test
-    /// windows give [`PlatformError::Unsupported`].
+    /// called on the window's thread; Windows allows one listener per thread.
+    /// Wayland, other handles and GPUI test windows give
+    /// [`PlatformError::Unsupported`].
     pub fn start(
         window: RawWindowHandle,
         display: RawDisplayHandle,
@@ -56,7 +59,10 @@ impl RawKeyListener {
         on_key: impl FnMut(RawKey) + Send + 'static,
     ) -> Result<RawKeyListener, PlatformError> {
         let hook = imp::start(window, display, active, Box::new(on_key))?;
-        Ok(RawKeyListener { _hook: hook })
+        Ok(RawKeyListener {
+            _hook: hook,
+            _not_send: PhantomData,
+        })
     }
 }
 
@@ -115,4 +121,14 @@ pub fn windows_scan_code(lparam: isize) -> Option<u16> {
     let scan = ((lparam >> 16) & 0xFF) as u16;
     let extended = (lparam >> 24) & 1 != 0;
     (scan != 0).then_some(if extended { 0xE000 | scan } else { scan })
+}
+
+/// Windows message `msg`: `Some(true)` for `WM_KEYDOWN`/`WM_SYSKEYDOWN`,
+/// `Some(false)` for `WM_KEYUP`/`WM_SYSKEYUP`, `None` for anything else.
+pub fn windows_key_down(msg: u32) -> Option<bool> {
+    match msg {
+        0x0100 | 0x0104 => Some(true),
+        0x0101 | 0x0105 => Some(false),
+        _ => None,
+    }
 }

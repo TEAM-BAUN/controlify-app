@@ -1,5 +1,5 @@
 use controlify_platform::keymap::os_key;
-use controlify_platform::rawkeys::{mac_flags_changed, windows_scan_code};
+use controlify_platform::rawkeys::{mac_flags_changed, windows_key_down, windows_scan_code};
 
 // Device-dependent NSEvent modifier bits (NX_DEVICE*KEYMASK).
 const L_CTRL: u64 = 0x01;
@@ -86,4 +86,17 @@ fn windows_scan_code_from_lparam() {
     // Injected keys without a scan code are skipped.
     assert_eq!(windows_scan_code(0x0000_0001), None);
     assert_eq!(windows_scan_code(0x0100_0001), None);
+}
+
+#[test]
+fn windows_key_messages_give_down_or_up() {
+    // WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP.
+    assert_eq!(windows_key_down(0x0100), Some(true));
+    assert_eq!(windows_key_down(0x0101), Some(false));
+    assert_eq!(windows_key_down(0x0104), Some(true));
+    assert_eq!(windows_key_down(0x0105), Some(false));
+    // WM_CHAR, WM_SYSCHAR, WM_NULL and mouse messages are left alone.
+    for msg in [0x0102, 0x0106, 0x0000, 0x0201] {
+        assert_eq!(windows_key_down(msg), None, "msg {msg:#x}");
+    }
 }

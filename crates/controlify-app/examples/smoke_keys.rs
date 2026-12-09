@@ -24,6 +24,11 @@
 //! - Hold Cmd (macOS) and tap a letter: the letter gives a down and an up
 //!   (AppKit sends no key-up to the window while Cmd is held; a missing up
 //!   is a stuck key on the remote).
+//! - Windows, AltGr on a Turkish layout: a synthetic Left Ctrl down
+//!   (code 0x1d, hid 0xe0) comes before Right Alt (0xe038, hid 0xe6).
+//! - Windows, Pause vs NumLock: both are scan 0x45; Pause gives code 0x45
+//!   (hid 0x48), NumLock gives 0xe045 with the extended bit (hid 0x53).
+//! - Windows, Tab and Shift+Tab: both give a down and an up (GPUI binds them).
 //! - Clicking another app's window: no lines while it has focus (macOS,
 //!   Windows; X11 reads all keys, the app gates them with `active`).
 
