@@ -35,9 +35,11 @@ fn monitors() -> Vec<Monitor> {
     vec![monitor(0, 0, true), monitor(1, 1000, false)]
 }
 
-/// Two monitors; every grab changes one pixel so no frame is skipped.
+/// Two monitors; every grab changes one pixel so no frame is skipped,
+/// unless `still` (a screen that does not change).
 struct FakeCapture {
     grabs: Arc<AtomicU32>,
+    still: bool,
 }
 
 impl Capture for FakeCapture {
@@ -49,7 +51,7 @@ impl Capture for FakeCapture {
         if monitor > 1 {
             return Err(PlatformError::NoMonitor(monitor));
         }
-        let n = self.grabs.fetch_add(1, Ordering::SeqCst);
+        let n = self.grabs.fetch_add(1, Ordering::SeqCst) * u32::from(!self.still);
         let mut rgba = vec![0u8; (FRAME_SIZE.0 * FRAME_SIZE.1 * 4) as usize];
         rgba[0] = n as u8;
         rgba[1] = (n >> 8) as u8;
@@ -116,6 +118,10 @@ struct Fakes {
 }
 
 fn fake_hooks(can_inject: bool) -> (PlatformHooks, Fakes) {
+    fake_hooks_with(can_inject, false)
+}
+
+fn fake_hooks_with(can_inject: bool, still: bool) -> (PlatformHooks, Fakes) {
     let fakes = Fakes {
         grabs: Arc::default(),
         input: Recorder::default(),
@@ -125,6 +131,7 @@ fn fake_hooks(can_inject: bool) -> (PlatformHooks, Fakes) {
         capture: Arc::new(move || {
             Ok(Box::new(FakeCapture {
                 grabs: grabs.clone(),
+                still,
             }) as Box<dyn Capture>)
         }),
         input: Arc::new(move || Ok(Box::new(input.clone()) as Box<dyn InputBackend>)),
@@ -285,4 +292,55 @@ fn quality_message_reaches_streamer() {
     wait_for_frame_size(&mut p.viewer, FRAME_SIZE);
     p.viewer.send(RuntimeCommand::SetQuality(Quality::Low));
     wait_for_frame_size(&mut p.viewer, (FRAME_SIZE.0 / 2, FRAME_SIZE.1 / 2));
+}
+
+/// The target streams from the moment it accepts. What the viewer drops
+/// during the code check comes back after it: the monitor list and the
+/// view-only reason (sent once) and a frame of a screen that never changes.
+#[test]
+fn late_confirm_still_gets_monitors_view_only_and_a_frame() {
+    let (hooks, fakes) = fake_hooks_with(false, true);
+    let mut viewer = TestPeer::start_with(|o| o.timing.answer_timeout = Duration::from_secs(10));
+    let mut target = TestPeer::start_with(|o| o.platform = hooks);
+    let addr = target.receive();
+    viewer.send(RuntimeCommand::Connect {
+        target: controlify_app::runtime::Target::Address(addr.to_string()),
+        mode: Mode::RemoteControl,
+    });
+    let RuntimeEvent::Incoming { request, .. } =
+        target.wait_for(WAIT, |e| matches!(e, RuntimeEvent::Incoming { .. }))
+    else {
+        unreachable!()
+    };
+    target.send(RuntimeCommand::Answer {
+        request,
+        accept: true,
+    });
+    let RuntimeEvent::ConfirmCode { request, .. } =
+        viewer.wait_for(WAIT, |e| matches!(e, RuntimeEvent::ConfirmCode { .. }))
+    else {
+        unreachable!()
+    };
+    // The target has captured (and sent) its still screen by now.
+    let deadline = Instant::now() + WAIT;
+    while fakes.grabs.load(Ordering::SeqCst) < 3 {
+        assert!(Instant::now() < deadline, "the target never captured");
+        thread::sleep(Duration::from_millis(20));
+    }
+    viewer.assert_none(Duration::from_millis(200), |e| {
+        frame_ready(e) || matches!(e, RuntimeEvent::Monitors(_) | RuntimeEvent::ViewOnly(_))
+    });
+
+    viewer.send(RuntimeCommand::ConfirmCode {
+        request,
+        accept: true,
+    });
+    viewer.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
+    viewer.wait_for(WAIT, frame_ready);
+    let log = &viewer.log;
+    assert!(
+        log.iter()
+            .any(|e| matches!(e, RuntimeEvent::Monitors(l) if l.len() == 2))
+    );
+    assert!(log.contains(&RuntimeEvent::ViewOnly(Some(ViewOnlyReason::Unsupported))));
 }

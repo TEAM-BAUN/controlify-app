@@ -150,8 +150,22 @@ impl Drop for TestPeer {
     }
 }
 
-/// `initiator` asks `target` for a `mode` session, the target accepts, and
-/// both report `SessionStarted`.
+/// Requester: waits for the code check after the target accepted and
+/// confirms it.
+pub fn confirm(peer: &mut TestPeer) {
+    let RuntimeEvent::ConfirmCode { request, .. } =
+        peer.wait_for(WAIT, |e| matches!(e, RuntimeEvent::ConfirmCode { .. }))
+    else {
+        unreachable!()
+    };
+    peer.send(RuntimeCommand::ConfirmCode {
+        request,
+        accept: true,
+    });
+}
+
+/// `initiator` asks `target` for a `mode` session, the target accepts, the
+/// initiator confirms the code, and both report `SessionStarted`.
 pub fn start_session(initiator: &mut TestPeer, target: &mut TestPeer, mode: Mode) {
     let addr = target.receive();
     initiator.send(RuntimeCommand::Connect {
@@ -167,6 +181,7 @@ pub fn start_session(initiator: &mut TestPeer, target: &mut TestPeer, mode: Mode
         request,
         accept: true,
     });
+    confirm(initiator);
     for peer in [initiator, target] {
         peer.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
     }

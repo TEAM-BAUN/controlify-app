@@ -1,6 +1,8 @@
 //! The request dialogs over the main window: incoming request (Figma
 //! `8:292`), waiting for an answer (`12:295`) and the request results
-//! (`12:317` declined, `12:333` busy, `12:352` unreachable).
+//! (`12:317` declined, `12:333` busy, `12:352` unreachable). Connecting and
+//! the code check after an accept have no Figma frame and reuse the waiting
+//! layout.
 //!
 //! `MainWindow` opens one when [`AppModel::overlay`] changes and closes it
 //! when the overlay changes again. Every button and key only sends an intent
@@ -21,7 +23,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, Entity, Hsla, SharedString, Window, div, px};
+use gpui_kit::{
+    AnyElement, App, Div, Entity, Hsla, SharedString, TestSupportExt as _, Window, div, px,
+};
 
 use crate::runtime::{Failure, Requester};
 use crate::text::{Text, fill, t};
@@ -41,9 +45,11 @@ pub const ALLOW_ARM_DELAY: Duration = Duration::from_secs(1);
 /// Opens the incoming-request dialog for the overlay on screen; `None` when
 /// the overlay is not `Incoming`.
 ///
-/// Esc declines; Enter, Space and clicks outside do nothing. Focus starts on
-/// the dialog body, so neither button is focused until the user tabs to it.
-/// Allow is disabled for [`ALLOW_ARM_DELAY`]; Decline and Esc work at once.
+/// Esc declines; clicks outside do nothing. Enter never activates a button
+/// (`on_ok` takes it and does nothing); Space activates only a focused
+/// button. Focus starts on the dialog body, so neither button is focused
+/// until the user tabs to it (Decline first). Allow is disabled, and out of
+/// the tab order, for [`ALLOW_ARM_DELAY`]; Decline and Esc work at once.
 pub fn open_incoming(
     window: &mut Window,
     cx: &mut App,
@@ -218,6 +224,111 @@ pub fn open_waiting(
     }))
 }
 
+/// Opens "Connecting to {name}…" while the request is being sent; `None`
+/// when the overlay is not `Connecting`. Esc and Cancel cancel it.
+pub fn open_connecting(
+    window: &mut Window,
+    cx: &mut App,
+    model: &Entity<AppModel>,
+) -> Option<DialogId> {
+    let Overlay::Connecting { name } = model.read(cx).overlay().clone() else {
+        return None;
+    };
+    let model = model.clone();
+    Some(window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme();
+        let on_cancel = model.clone();
+        let on_click = model.clone();
+        shell(dialog, cx)
+            .on_cancel(move |_, _, cx| {
+                on_cancel.update(cx, |m, cx| m.cancel_outgoing(cx));
+                false
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Spinner::new()
+                            .icon(IconName::LoaderCircle)
+                            .color(theme.muted_foreground),
+                    )
+                    .child(dialog_title(fill(
+                        t(cx, Text::ConnectingTo),
+                        &[("name", &name)],
+                    ))),
+            )
+            .footer(
+                h_flex()
+                    .gap_2()
+                    .child(esc_hint(Text::EscCancels, cx))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("cancel")
+                            .secondary()
+                            .label(t(cx, Text::Cancel))
+                            .on_click(move |_, _, cx| {
+                                on_click.update(cx, |m, cx| m.cancel_outgoing(cx))
+                            }),
+                    ),
+            )
+    }))
+}
+
+/// Opens the code check after the target accepted; `None` when the overlay
+/// is not `Confirming`. Nothing reaches the target until "Codes match"; Esc
+/// and Cancel close the session.
+pub fn open_confirm(
+    window: &mut Window,
+    cx: &mut App,
+    model: &Entity<AppModel>,
+) -> Option<DialogId> {
+    let Overlay::Confirming {
+        request, name, sas, ..
+    } = model.read(cx).overlay().clone()
+    else {
+        return None;
+    };
+    let model = model.clone();
+    Some(window.open_dialog(cx, move |dialog, _, cx| {
+        let on_cancel = model.clone();
+        let on_reject = model.clone();
+        let on_match = model.clone();
+        shell(dialog, cx)
+            .on_cancel(move |_, _, cx| {
+                confirm_for(&on_cancel, request, false, cx);
+                false
+            })
+            .child(
+                v_flex()
+                    .gap_4()
+                    .child(dialog_title(t(cx, Text::CheckTheCode).to_owned()))
+                    .child(verification(
+                        &sas,
+                        fill(t(cx, Text::SameCodeQuestion), &[("name", &name)]),
+                        cx,
+                    )),
+            )
+            .footer(
+                h_flex()
+                    .gap_2()
+                    .child(esc_hint(Text::EscCancels, cx))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("cancel")
+                            .secondary()
+                            .label(t(cx, Text::Cancel))
+                            .on_click(move |_, _, cx| confirm_for(&on_reject, request, false, cx)),
+                    )
+                    .child(
+                        Button::new("codes-match")
+                            .primary()
+                            .label(t(cx, Text::CodesMatch))
+                            .on_click(move |_, _, cx| confirm_for(&on_match, request, true, cx)),
+                    ),
+            )
+    }))
+}
+
 /// Opens the result of a failed request; `None` when the overlay is not
 /// `Result`. Esc, OK and Cancel dismiss it; Try again dismisses it and sends
 /// the request again.
@@ -381,6 +492,8 @@ fn requester(from: &Requester, cx: &App) -> Div {
 /// "Verification code", the grouped code and the hint below it.
 fn verification(code: &str, hint: impl Into<SharedString>, cx: &App) -> Div {
     let theme = cx.theme();
+    let code = SasCode::new(code);
+    let label = SharedString::from(code.text().to_owned());
     v_flex()
         .gap_2()
         .child(
@@ -391,7 +504,13 @@ fn verification(code: &str, hint: impl Into<SharedString>, cx: &App) -> Div {
                 .text_color(theme.muted_foreground)
                 .child(t(cx, Text::VerificationCode)),
         )
-        .child(SasCode::new(code))
+        .child(
+            div()
+                .id("code")
+                .test_support()
+                .aria_label(label)
+                .child(code),
+        )
         .child(
             div()
                 .text_xs()
@@ -472,6 +591,16 @@ pub fn answer_for(model: &Entity<AppModel>, request: u64, accept: bool, cx: &mut
     model.update(cx, |m, cx| {
         if matches!(m.overlay(), Overlay::Incoming { request: r, .. } if *r == request) {
             m.answer(accept, cx);
+        }
+    });
+}
+
+/// Confirms or rejects the code check `request` only while it is still the
+/// one on screen.
+pub fn confirm_for(model: &Entity<AppModel>, request: u64, accept: bool, cx: &mut App) {
+    model.update(cx, |m, cx| {
+        if matches!(m.overlay(), Overlay::Confirming { request: r, .. } if *r == request) {
+            m.confirm_code(accept, cx);
         }
     });
 }

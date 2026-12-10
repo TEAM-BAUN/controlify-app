@@ -28,6 +28,18 @@ pub(super) enum State {
         session: Option<Session>,
         answer_by: Option<Instant>,
     },
+    /// Requester: the target accepted; the user compares the codes. The
+    /// requester sends nothing and starts nothing until it is confirmed.
+    /// The target's `Monitors` and `ViewOnly` are kept (they are sent once)
+    /// and replayed on confirm; anything else is dropped.
+    Confirming {
+        generation: u64,
+        session: Session,
+        peer: Requester,
+        mode: Mode,
+        confirm_by: Instant,
+        held: Vec<Msg>,
+    },
     /// Target: handshake done, waiting for the `Request`.
     IncomingPending {
         generation: u64,
@@ -55,6 +67,7 @@ impl State {
         match self {
             State::Idle => None,
             State::Outgoing { generation, .. }
+            | State::Confirming { generation, .. }
             | State::IncomingPending { generation, .. }
             | State::IncomingDialog { generation, .. }
             | State::Active { generation, .. } => Some(*generation),
@@ -65,7 +78,8 @@ impl State {
         match self {
             State::Idle => None,
             State::Outgoing { session, .. } => session.as_ref(),
-            State::IncomingPending { session, .. }
+            State::Confirming { session, .. }
+            | State::IncomingPending { session, .. }
             | State::IncomingDialog { session, .. }
             | State::Active { session, .. } => Some(session),
         }
@@ -74,6 +88,7 @@ impl State {
     pub(super) fn deadline(&self) -> Option<Instant> {
         match self {
             State::Outgoing { answer_by, .. } => *answer_by,
+            State::Confirming { confirm_by, .. } => Some(*confirm_by),
             State::IncomingPending { request_by, .. } => Some(*request_by),
             _ => None,
         }
@@ -336,6 +351,42 @@ impl Coordinator {
         }
     }
 
+    pub(super) fn confirm(&mut self, request: u64, accept: bool) {
+        if !matches!(self.state, State::Confirming { generation, .. } if generation == request) {
+            return;
+        }
+        let State::Confirming {
+            generation,
+            session,
+            peer,
+            mode,
+            held,
+            ..
+        } = mem::replace(&mut self.state, State::Idle)
+        else {
+            unreachable!()
+        };
+        if !accept {
+            session.close();
+            self.set_state(State::Idle);
+            return self.emit(RuntimeEvent::ConfirmCancelled);
+        }
+        self.set_state(State::Active {
+            generation,
+            session,
+        });
+        self.visibility.session_started();
+        self.emit(RuntimeEvent::SessionStarted {
+            mode: mode.clone(),
+            initiator: true,
+            peer,
+        });
+        self.start_mode(&mode, true);
+        for msg in held {
+            self.on_remote_msg(msg);
+        }
+    }
+
     /// Only called for events of the current session.
     pub(super) fn on_session_event(&mut self, event: SessionEvent) {
         let state = mem::replace(&mut self.state, State::Idle);
@@ -358,17 +409,20 @@ impl Coordinator {
                     os: os_name(&os).into(),
                     ip: session.peer_addr().map(|a| a.ip().to_canonical()),
                 };
-                self.set_state(State::Active {
+                self.emit(RuntimeEvent::ConfirmCode {
+                    request: generation,
+                    name: peer.name.clone(),
+                    mode: mode.clone(),
+                    sas: session.sas(),
+                });
+                State::Confirming {
                     generation,
                     session,
-                });
-                self.visibility.session_started();
-                self.emit(RuntimeEvent::SessionStarted {
-                    mode: mode.clone(),
-                    initiator: true,
                     peer,
-                });
-                return self.start_mode(&mode, true);
+                    mode,
+                    confirm_by: Instant::now() + self.opts.timing.answer_timeout,
+                    held: Vec::new(),
+                }
             }
             (
                 State::Outgoing {
@@ -403,6 +457,33 @@ impl Coordinator {
             (State::Outgoing { name, .. }, SessionEvent::Closed { .. }) => {
                 self.set_state(State::Idle);
                 return self.fail(name, Failure::Lost);
+            }
+            (State::Confirming { peer, .. }, SessionEvent::Closed { .. }) => {
+                self.set_state(State::Idle);
+                return self.fail(peer.name, Failure::Lost);
+            }
+            // Nothing from the target is used before the code is confirmed.
+            (
+                State::Confirming {
+                    generation,
+                    session,
+                    peer,
+                    mode,
+                    confirm_by,
+                    mut held,
+                },
+                SessionEvent::Msg(msg @ (Msg::Monitors(_) | Msg::ViewOnly { .. })),
+            ) => {
+                held.retain(|m| mem::discriminant(m) != mem::discriminant(&msg));
+                held.push(msg);
+                State::Confirming {
+                    generation,
+                    session,
+                    peer,
+                    mode,
+                    confirm_by,
+                    held,
+                }
             }
             (
                 State::IncomingPending {
@@ -519,8 +600,10 @@ impl Coordinator {
         if let Some(session) = state.session() {
             session.close();
         }
-        if let State::Outgoing { name, .. } = state {
-            self.fail(name, Failure::NoAnswer);
+        match state {
+            State::Outgoing { name, .. } => self.fail(name, Failure::NoAnswer),
+            State::Confirming { .. } => self.emit(RuntimeEvent::ConfirmCancelled),
+            _ => {}
         }
     }
 }

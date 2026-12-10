@@ -11,7 +11,7 @@ use controlify_app::runtime::{Failure, Requester, RuntimeCommand, RuntimeEvent, 
 use controlify_app::text::{I18n, Lang};
 use controlify_app::ui::main_window::MainWindow;
 use controlify_app::ui::model::{AppModel, Overlay};
-use controlify_app::ui::request_dialogs::{ALLOW_ARM_DELAY, answer_for};
+use controlify_app::ui::request_dialogs::{ALLOW_ARM_DELAY, answer_for, confirm_for};
 use controlify_app::ui::widgets::sas_code::SasCode;
 use controlify_net::msg::Mode;
 use fake_port::FakePort;
@@ -397,4 +397,86 @@ fn sas_groups_digits() {
     assert_eq!(SasCode::new("482913").text(), "482 913");
     // Anything that is not six digits is shown as it came.
     assert_eq!(SasCode::new("48291").text(), "48291");
+}
+
+fn open_code_check(cx: &mut TestAppContext) -> Opened {
+    let o = open(cx);
+    apply(
+        &o,
+        RuntimeEvent::ConfirmCode {
+            request: 5,
+            name: "Mac Studio".into(),
+            mode: Mode::RemoteControl,
+            sas: "482913".into(),
+        },
+        cx,
+    );
+    o
+}
+
+fn confirmed(accept: bool) -> Vec<RuntimeCommand> {
+    vec![RuntimeCommand::ConfirmCode { request: 5, accept }]
+}
+
+#[gpui_kit::test]
+fn code_check_shows_the_code(cx: &mut TestAppContext) {
+    let o = open_code_check(cx);
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("code").label(), Some("482 913"));
+        assert!(window.find("codes-match").visible());
+        assert!(window.find("cancel").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn codes_match_confirms(cx: &mut TestAppContext) {
+    let o = open_code_check(cx);
+    click(&o, "codes-match", cx);
+    assert_eq!(o.port.sent(), confirmed(true));
+    assert_eq!(overlay(&o, cx), Overlay::None);
+    assert!(!shows(&o, "codes-match", cx));
+}
+
+#[gpui_kit::test]
+fn code_check_cancel_and_escape_reject(cx: &mut TestAppContext) {
+    let o = open_code_check(cx);
+    click(&o, "cancel", cx);
+    assert_eq!(o.port.sent(), confirmed(false));
+
+    let o = open_code_check(cx);
+    press(&o, "escape", cx);
+    assert_eq!(o.port.sent(), confirmed(false));
+    assert_eq!(overlay(&o, cx), Overlay::None);
+}
+
+#[gpui_kit::test]
+fn code_check_enter_does_nothing(cx: &mut TestAppContext) {
+    let o = open_code_check(cx);
+    press(&o, "enter", cx);
+    assert!(o.port.sent().is_empty());
+    assert!(shows(&o, "codes-match", cx));
+}
+
+#[gpui_kit::test]
+fn stale_code_check_click_does_not_confirm_a_newer_one(cx: &mut TestAppContext) {
+    let o = open_code_check(cx);
+    cx.update(|cx| confirm_for(&o.model, 4, true, cx));
+    assert!(o.port.sent().is_empty());
+}
+
+#[gpui_kit::test]
+fn connecting_shows_cancel(cx: &mut TestAppContext) {
+    let o = open(cx);
+    o.model.update(cx, |m, cx| {
+        m.set_address("10.8.0.12:54546".into(), cx);
+        m.connect(cx);
+    });
+    cx.run_until_parked();
+    render(&o, cx);
+    assert!(shows(&o, "cancel", cx));
+    press(&o, "escape", cx);
+    assert_eq!(o.port.sent().last(), Some(&RuntimeCommand::CancelOutgoing));
+    assert_eq!(overlay(&o, cx), Overlay::None);
 }

@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{TestPeer, WAIT, short_timing};
+use common::{TestPeer, WAIT, confirm, short_timing};
 use controlify_app::runtime::{Failure, RuntimeCommand, RuntimeEvent, Target, Timing};
 use controlify_app::sanitize::os_name;
 use controlify_net::identity::Identity;
@@ -121,6 +121,7 @@ fn accept_starts_session_both_sides() {
         request,
         accept: true,
     });
+    confirm(&mut a);
 
     let RuntimeEvent::SessionStarted {
         mode,
@@ -283,6 +284,7 @@ fn session_end_turns_receiving_off() {
         request,
         accept: true,
     });
+    confirm(&mut a);
     a.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
     b.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
 
@@ -396,6 +398,7 @@ fn stale_answer_is_ignored() {
         request: second,
         accept: true,
     });
+    confirm(&mut a2);
     a2.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
 }
 
@@ -470,6 +473,7 @@ fn window_expiry_closes_pending_but_keeps_dialog() {
         request: request_id,
         accept: true,
     });
+    confirm(&mut a);
     a.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionStarted { .. }));
 }
 
@@ -494,4 +498,188 @@ fn non_answer_message_while_waiting_is_lost() {
     request(&a, addr);
     a.wait_for(WAIT, |e| matches!(e, RuntimeEvent::Waiting { .. }));
     assert_eq!(failed(&mut a, WAIT), Failure::Lost);
+}
+
+/// A accepted by B: returns A's code-check request id after checking that
+/// it shows B's code.
+fn accepted(a: &mut TestPeer, b: &mut TestPeer) -> u64 {
+    request(a, b.receive());
+    let RuntimeEvent::Incoming {
+        request,
+        sas: b_sas,
+        ..
+    } = b.wait_for(WAIT, is_incoming)
+    else {
+        unreachable!()
+    };
+    b.send(RuntimeCommand::Answer {
+        request,
+        accept: true,
+    });
+    let RuntimeEvent::ConfirmCode {
+        request, sas, mode, ..
+    } = a.wait_for(WAIT, |e| matches!(e, RuntimeEvent::ConfirmCode { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(sas, b_sas);
+    assert_eq!(mode, Mode::RemoteControl);
+    request
+}
+
+fn is_started(e: &RuntimeEvent) -> bool {
+    matches!(e, RuntimeEvent::SessionStarted { .. })
+}
+
+#[test]
+fn accepted_answer_waits_for_the_code_check() {
+    let mut a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    let mut b = with_timing(|t| t.receive_window = Duration::from_secs(30));
+    let request = accepted(&mut a, &mut b);
+    // The target runs its side; the requester starts nothing yet.
+    b.wait_for(WAIT, is_started);
+    a.assert_none(Duration::from_millis(300), is_started);
+
+    a.send(RuntimeCommand::ConfirmCode {
+        request,
+        accept: true,
+    });
+    a.wait_for(WAIT, is_started);
+}
+
+#[test]
+fn rejected_code_closes_the_session() {
+    let mut a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    let mut b = with_timing(|t| t.receive_window = Duration::from_secs(30));
+    let request = accepted(&mut a, &mut b);
+    b.wait_for(WAIT, is_started);
+
+    a.send(RuntimeCommand::ConfirmCode {
+        request,
+        accept: false,
+    });
+    a.wait_for(WAIT, |e| *e == RuntimeEvent::ConfirmCancelled);
+    b.wait_for(WAIT, |e| *e == RuntimeEvent::SessionEnded { by_peer: true });
+    assert!(!a.log.iter().any(is_started));
+}
+
+#[test]
+fn stale_confirm_is_ignored() {
+    let mut a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    let mut b = with_timing(|t| t.receive_window = Duration::from_secs(30));
+    let request = accepted(&mut a, &mut b);
+
+    a.send(RuntimeCommand::ConfirmCode {
+        request: request + 1,
+        accept: true,
+    });
+    a.send(RuntimeCommand::ConfirmCode {
+        request: request - 1,
+        accept: false,
+    });
+    a.assert_none(Duration::from_millis(300), |e| {
+        is_started(e) || *e == RuntimeEvent::ConfirmCancelled
+    });
+    a.send(RuntimeCommand::ConfirmCode {
+        request,
+        accept: true,
+    });
+    a.wait_for(WAIT, is_started);
+}
+
+#[test]
+fn unconfirmed_code_times_out() {
+    // Answer timeout 500 ms (short timing) also bounds the code check.
+    let mut a = TestPeer::start(short_timing());
+    let mut b = with_timing(|t| t.receive_window = Duration::from_secs(30));
+    accepted(&mut a, &mut b);
+    a.wait_for(WAIT, |e| *e == RuntimeEvent::ConfirmCancelled);
+    b.wait_for(WAIT, |e| *e == RuntimeEvent::SessionEnded { by_peer: true });
+    assert!(!a.log.iter().any(is_started));
+}
+
+#[test]
+fn target_ending_during_the_code_check_is_lost() {
+    let mut a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    let mut b = with_timing(|t| t.receive_window = Duration::from_secs(30));
+    accepted(&mut a, &mut b);
+    b.wait_for(WAIT, is_started);
+    b.send(RuntimeCommand::EndSession);
+    assert_eq!(failed(&mut a, WAIT), Failure::Lost);
+    assert!(!a.log.iter().any(is_started));
+}
+
+/// A raw target that accepts and records what the requester sends.
+#[test]
+fn requester_sends_nothing_until_confirmed() {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let (seen_tx, seen) = mpsc::channel();
+    thread::spawn(move || {
+        let (stream, _) = socket.accept().unwrap();
+        let channel = handshake_responder(stream, &Identity::generate()).unwrap();
+        let (session, events) = Session::from_channel(channel);
+        let _ = events.recv_timeout(Duration::from_secs(5));
+        let _ = session.send(Msg::Answer {
+            accepted: true,
+            reason: None,
+            os: "linux".into(),
+        });
+        for event in events {
+            if seen_tx.send(event).is_err() {
+                break;
+            }
+        }
+        drop(session);
+    });
+
+    let mut a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    request(&a, addr);
+    let RuntimeEvent::ConfirmCode { request, .. } =
+        a.wait_for(WAIT, |e| matches!(e, RuntimeEvent::ConfirmCode { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        seen.recv_timeout(Duration::from_millis(500)),
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "the requester sent something before the code check"
+    );
+    a.send(RuntimeCommand::ConfirmCode {
+        request,
+        accept: true,
+    });
+    a.wait_for(WAIT, is_started);
+    assert_eq!(
+        seen.recv_timeout(WAIT),
+        Ok(SessionEvent::Msg(Msg::Quality(
+            controlify_net::msg::Quality::Auto
+        )))
+    );
+}
+
+/// Cancel while the TCP connect or handshake is still running (no
+/// `Waiting` yet): the attempt is dropped and the next request goes out.
+#[test]
+fn cancel_before_waiting_drops_the_attempt() {
+    // Accepts TCP but never answers the handshake.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    let mut a = with_timing(|t| t.answer_timeout = Duration::from_secs(10));
+    let mut b = TestPeer::start(short_timing());
+    let b_addr = b.receive();
+
+    request(&a, silent_addr);
+    a.send(RuntimeCommand::CancelOutgoing);
+    request(&a, b_addr);
+    b.wait_for(WAIT, is_incoming);
+    a.wait_for(WAIT, |e| matches!(e, RuntimeEvent::Waiting { .. }));
+    assert!(
+        !a.log
+            .iter()
+            .any(|e| matches!(e, RuntimeEvent::RequestFailed { .. })),
+        "{:?}",
+        a.log
+    );
+    drop(silent);
 }

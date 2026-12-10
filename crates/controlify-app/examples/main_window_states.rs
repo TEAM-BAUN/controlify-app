@@ -8,7 +8,8 @@
 //! Request dialogs over the receiving window: `8:292` (incoming), `12:295`
 //! (waiting), `12:317` (declined), `12:333` (busy), `12:352` (unreachable),
 //! and the declined layout's other results `no-answer`, `lost`,
-//! `incompatible`. Add `files` for the file-transfer wording.
+//! `incompatible`; `connecting` (before the answer) and `confirm` (the code
+//! check after an accept). Add `files` for the file-transfer wording.
 //!
 //! The viewer over a synthetic 2560×1600 frame: `13:364` (two monitors,
 //! clipboard synced), `13:420` (view only, the target cannot inject, a Linux
@@ -348,6 +349,9 @@ fn main() {
                 if let Some(ev) = dialog_event(&state, mode) {
                     m.apply(ev, &mut intents, cx);
                 }
+                if state == "connecting" {
+                    m.connect(cx);
+                }
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -422,6 +426,12 @@ fn dialog_event(state: &str, mode: Mode) -> Option<RuntimeEvent> {
         "no-answer" => failed("Mac Studio", Failure::NoAnswer),
         "lost" => failed("Mac Studio", Failure::Lost),
         "incompatible" => failed("Office iMac", Failure::Incompatible),
+        "confirm" => RuntimeEvent::ConfirmCode {
+            request: 1,
+            name: "Mac Studio".into(),
+            mode,
+            sas: "482913".into(),
+        },
         _ => return None,
     })
 }

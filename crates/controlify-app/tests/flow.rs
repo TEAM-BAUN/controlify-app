@@ -524,3 +524,115 @@ fn settings_window_opens_once(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 1);
 }
+
+fn confirm_code(request: u64) -> RuntimeEvent {
+    RuntimeEvent::ConfirmCode {
+        request,
+        name: "Mac Studio".into(),
+        mode: Mode::RemoteControl,
+        sas: "482913".into(),
+    }
+}
+
+#[gpui_kit::test]
+fn accepted_request_asks_to_check_the_code(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    apply(&model, confirm_code(3), cx);
+    cx.read(|cx| {
+        assert_eq!(
+            model.read(cx).overlay(),
+            &Overlay::Confirming {
+                request: 3,
+                name: "Mac Studio".into(),
+                mode: Mode::RemoteControl,
+                sas: "482913".into(),
+            }
+        );
+        assert!(!model.read(cx).can_connect());
+    });
+    model.update(cx, |m, cx| m.confirm_code(true, cx));
+    assert_eq!(
+        port.sent(),
+        vec![RuntimeCommand::ConfirmCode {
+            request: 3,
+            accept: true
+        }]
+    );
+    cx.read(|cx| assert_eq!(model.read(cx).overlay(), &Overlay::None));
+}
+
+#[gpui_kit::test]
+fn code_check_cancel_and_timeout_clear_the_dialog(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    apply(&model, confirm_code(3), cx);
+    model.update(cx, |m, cx| m.confirm_code(false, cx));
+    assert_eq!(
+        port.sent(),
+        vec![RuntimeCommand::ConfirmCode {
+            request: 3,
+            accept: false
+        }]
+    );
+    cx.read(|cx| assert_eq!(model.read(cx).overlay(), &Overlay::None));
+
+    apply(&model, confirm_code(4), cx);
+    apply(&model, RuntimeEvent::ConfirmCancelled, cx);
+    cx.read(|cx| assert_eq!(model.read(cx).overlay(), &Overlay::None));
+    // A late cancel leaves a newer dialog alone.
+    apply(&model, incoming(Mode::FileTransfer), cx);
+    apply(&model, RuntimeEvent::ConfirmCancelled, cx);
+    cx.read(|cx| assert!(matches!(model.read(cx).overlay(), Overlay::Incoming { .. })));
+}
+
+#[gpui_kit::test]
+fn connect_shows_connecting_until_the_runtime_answers(cx: &mut TestAppContext) {
+    let (port, model) = setup(cx, || true);
+    apply(
+        &model,
+        RuntimeEvent::Peers(vec![peer("P1", true, false)]),
+        cx,
+    );
+    model.update(cx, |m, cx| {
+        m.select_peer("P1".into(), cx);
+        m.connect(cx);
+    });
+    cx.read(|cx| {
+        assert_eq!(
+            model.read(cx).overlay(),
+            &Overlay::Connecting {
+                name: "peer P1".into()
+            }
+        );
+        assert!(!model.read(cx).can_connect());
+    });
+    // A second click sends nothing (no false Busy).
+    model.update(cx, |m, cx| m.connect(cx));
+    assert_eq!(port.sent().len(), 1);
+
+    apply(
+        &model,
+        RuntimeEvent::RequestFailed {
+            name: "peer P1".into(),
+            failure: Failure::Busy,
+        },
+        cx,
+    );
+    cx.read(|cx| assert!(matches!(model.read(cx).overlay(), Overlay::Result { .. })));
+
+    model.update(cx, |m, cx| {
+        m.dismiss_result(cx);
+        m.set_address("10.0.0.5:9000".into(), cx);
+        m.connect(cx);
+    });
+    cx.read(|cx| {
+        assert_eq!(
+            model.read(cx).overlay(),
+            &Overlay::Connecting {
+                name: "10.0.0.5:9000".into()
+            }
+        )
+    });
+    model.update(cx, |m, cx| m.cancel_outgoing(cx));
+    assert_eq!(port.sent().last(), Some(&RuntimeCommand::CancelOutgoing));
+    cx.read(|cx| assert_eq!(model.read(cx).overlay(), &Overlay::None));
+}

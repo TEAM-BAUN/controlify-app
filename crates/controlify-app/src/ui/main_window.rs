@@ -32,7 +32,9 @@ use crate::runtime::PeerView;
 use crate::text::{I18n, Lang, Text, fill, t};
 use crate::ui::WindowManager;
 use crate::ui::model::{AppModel, Overlay, WindowIntent};
-use crate::ui::request_dialogs::{open_incoming, open_result, open_waiting};
+use crate::ui::request_dialogs::{
+    open_confirm, open_connecting, open_incoming, open_result, open_waiting,
+};
 use crate::ui::theme::{MONO_FONT, dim_disabled_primary};
 use crate::ui::widgets::icon_tile::icon_tile;
 use crate::ui::widgets::notice::{NoticeKind, notice};
@@ -149,7 +151,9 @@ impl MainWindow {
         self.dialog = match self.shown {
             Overlay::None => None,
             Overlay::Incoming { .. } => open_incoming(window, cx, &self.model),
+            Overlay::Connecting { .. } => open_connecting(window, cx, &self.model),
             Overlay::Waiting { .. } => open_waiting(window, cx, &self.model),
+            Overlay::Confirming { .. } => open_confirm(window, cx, &self.model),
             Overlay::Result { .. } => open_result(window, cx, &self.model),
         };
     }

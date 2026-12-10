@@ -46,7 +46,20 @@ pub enum Overlay {
         mode: Mode,
         sas: String,
     },
+    /// Set by `connect` until the runtime reports `Waiting` or a failure
+    /// (TCP connect and handshake can take seconds).
+    Connecting {
+        name: String,
+    },
     Waiting {
+        name: String,
+        mode: Mode,
+        sas: String,
+    },
+    /// The target accepted; the user checks that it shows the same code.
+    /// `request` goes back in `RuntimeCommand::ConfirmCode`.
+    Confirming {
+        request: u64,
         name: String,
         mode: Mode,
         sas: String,
@@ -415,6 +428,24 @@ impl AppModel {
             RuntimeEvent::RequestFailed { name, failure } => {
                 self.overlay = Overlay::Result { name, failure };
             }
+            RuntimeEvent::ConfirmCode {
+                request,
+                name,
+                mode,
+                sas,
+            } => {
+                self.overlay = Overlay::Confirming {
+                    request,
+                    name,
+                    mode,
+                    sas,
+                };
+            }
+            RuntimeEvent::ConfirmCancelled => {
+                if matches!(self.overlay, Overlay::Confirming { .. }) {
+                    self.overlay = Overlay::None;
+                }
+            }
             RuntimeEvent::SessionStarted {
                 mode,
                 initiator,
@@ -582,20 +613,37 @@ impl AppModel {
         }
     }
 
-    pub fn connect(&mut self, _cx: &mut Context<Self>) {
+    /// Sends the request and shows "Connecting" until the runtime answers.
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
         if !self.can_connect() {
             return;
         }
-        if let Some(target) = self.target() {
-            self.port.send(RuntimeCommand::Connect {
-                target,
-                mode: self.mode.clone(),
-            });
-        }
+        let Some(target) = self.target() else {
+            return;
+        };
+        let name = match &target {
+            Target::Peer(id) => self
+                .peers
+                .iter()
+                .find(|p| &p.id == id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| id.clone()),
+            Target::Address(addr) => addr.trim().to_owned(),
+        };
+        self.port.send(RuntimeCommand::Connect {
+            target,
+            mode: self.mode.clone(),
+        });
+        self.overlay = Overlay::Connecting { name };
+        cx.notify();
     }
 
+    /// Cancels a request that is connecting or waiting for its answer.
     pub fn cancel_outgoing(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.overlay, Overlay::Waiting { .. }) {
+        if matches!(
+            self.overlay,
+            Overlay::Connecting { .. } | Overlay::Waiting { .. }
+        ) {
             self.port.send(RuntimeCommand::CancelOutgoing);
             self.overlay = Overlay::None;
             cx.notify();
@@ -606,6 +654,17 @@ impl AppModel {
     pub fn answer(&mut self, accept: bool, cx: &mut Context<Self>) {
         if let Overlay::Incoming { request, .. } = self.overlay {
             self.port.send(RuntimeCommand::Answer { request, accept });
+            self.overlay = Overlay::None;
+            cx.notify();
+        }
+    }
+
+    /// Answers the code check on screen; does nothing without one. The
+    /// runtime sends no event for it, so the dialog closes here.
+    pub fn confirm_code(&mut self, accept: bool, cx: &mut Context<Self>) {
+        if let Overlay::Confirming { request, .. } = self.overlay {
+            self.port
+                .send(RuntimeCommand::ConfirmCode { request, accept });
             self.overlay = Overlay::None;
             cx.notify();
         }

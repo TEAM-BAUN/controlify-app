@@ -186,6 +186,25 @@ pub enum Text {
     UpToDateOn,
     NotCheckedYet,
     ViewRelease,
+    CheckTheCode,
+    /// `{name}`
+    SameCodeQuestion,
+    CodesMatch,
+    /// `{name}`
+    ConnectingTo,
+    /// `{name}`
+    PeerEndedSession,
+    /// `{path}`
+    OneFileSavedTo,
+    /// `{n}`, `{path}`
+    FilesSavedTo,
+    ScreenNotShared,
+    ScreenRecordingNeeded,
+    CaptureFailedHint,
+    WaitingForScreen,
+    /// `{name}`
+    NoScreenTitle,
+    NoScreenHint,
 }
 
 impl Text {
@@ -326,6 +345,19 @@ impl Text {
         Text::UpToDateOn,
         Text::NotCheckedYet,
         Text::ViewRelease,
+        Text::CheckTheCode,
+        Text::SameCodeQuestion,
+        Text::CodesMatch,
+        Text::ConnectingTo,
+        Text::PeerEndedSession,
+        Text::OneFileSavedTo,
+        Text::FilesSavedTo,
+        Text::ScreenNotShared,
+        Text::ScreenRecordingNeeded,
+        Text::CaptureFailedHint,
+        Text::WaitingForScreen,
+        Text::NoScreenTitle,
+        Text::NoScreenHint,
     ];
 }
 
@@ -515,6 +547,25 @@ fn en(t: Text) -> &'static str {
         Text::UpToDateOn => "Up to date · last checked {date}",
         Text::NotCheckedYet => "Not checked yet",
         Text::ViewRelease => "View release",
+        Text::CheckTheCode => "Check the code",
+        Text::SameCodeQuestion => "Does {name} show the same code?",
+        Text::CodesMatch => "Codes match",
+        Text::ConnectingTo => "Connecting to {name}…",
+        Text::PeerEndedSession => "{name} ended the session",
+        Text::OneFileSavedTo => "1 file saved to {path}",
+        Text::FilesSavedTo => "{n} files saved to {path}",
+        Text::ScreenNotShared => "Your screen isn't being shared",
+        Text::ScreenRecordingNeeded => {
+            "Allow Controlify under System Settings > Privacy & Security > Screen Recording, then start a new session."
+        }
+        Text::CaptureFailedHint => {
+            "The screen could not be captured. End the session and try again."
+        }
+        Text::WaitingForScreen => "Waiting for the screen…",
+        Text::NoScreenTitle => "No screen from {name} yet",
+        Text::NoScreenHint => {
+            "The other computer may need to allow screen recording for Controlify (on a Mac: System Settings > Privacy & Security > Screen Recording)."
+        }
     }
 }
 
@@ -706,6 +757,23 @@ fn tr(t: Text) -> &'static str {
         Text::UpToDateOn => "Güncel · son denetim {date}",
         Text::NotCheckedYet => "Henüz denetlenmedi",
         Text::ViewRelease => "Sürümü görüntüle",
+        Text::CheckTheCode => "Kodu kontrol edin",
+        Text::SameCodeQuestion => "{name} aynı kodu gösteriyor mu?",
+        Text::CodesMatch => "Kodlar eşleşiyor",
+        Text::ConnectingTo => "{name} cihazına bağlanılıyor…",
+        Text::PeerEndedSession => "{name} oturumu sonlandırdı",
+        Text::OneFileSavedTo => "1 dosya şuraya kaydedildi: {path}",
+        Text::FilesSavedTo => "{n} dosya şuraya kaydedildi: {path}",
+        Text::ScreenNotShared => "Ekranınız paylaşılmıyor",
+        Text::ScreenRecordingNeeded => {
+            "Sistem Ayarları > Gizlilik ve Güvenlik > Ekran Kaydı bölümünde Controlify'a izin verin, sonra yeni bir oturum başlatın."
+        }
+        Text::CaptureFailedHint => "Ekran yakalanamadı. Oturumu sonlandırıp yeniden deneyin.",
+        Text::WaitingForScreen => "Ekran bekleniyor…",
+        Text::NoScreenTitle => "{name} ekranı henüz gelmedi",
+        Text::NoScreenHint => {
+            "Diğer bilgisayarın Controlify'a ekran kaydı izni vermesi gerekebilir (Mac'te: Sistem Ayarları > Gizlilik ve Güvenlik > Ekran Kaydı)."
+        }
     }
 }
 

@@ -131,6 +131,12 @@ pub enum RuntimeCommand {
         request: u64,
         accept: bool,
     },
+    /// Requester: whether the code the target shows matches. `request` is
+    /// the id from `RuntimeEvent::ConfirmCode`; a stale one is ignored.
+    ConfirmCode {
+        request: u64,
+        accept: bool,
+    },
     EndSession,
     Input(Msg),
     SetViewOnly(bool),
@@ -196,6 +202,17 @@ pub enum RuntimeEvent {
         name: String,
         failure: Failure,
     },
+    /// Requester: the target accepted. Nothing starts until the user
+    /// confirms the code with `RuntimeCommand::ConfirmCode { request, .. }`.
+    ConfirmCode {
+        request: u64,
+        name: String,
+        mode: Mode,
+        sas: String,
+    },
+    /// Requester: the code check ended without a session (rejected or timed
+    /// out); the session is closed.
+    ConfirmCancelled,
     SessionStarted {
         mode: Mode,
         initiator: bool,
@@ -432,6 +449,7 @@ impl Coordinator {
             RuntimeCommand::Connect { target, mode } => self.connect(target, mode),
             RuntimeCommand::CancelOutgoing => self.cancel_outgoing(),
             RuntimeCommand::Answer { request, accept } => self.answer(request, accept),
+            RuntimeCommand::ConfirmCode { request, accept } => self.confirm(request, accept),
             RuntimeCommand::EndSession => self.end_session_locally(),
             cmd @ (RuntimeCommand::Input(_)
             | RuntimeCommand::SetViewOnly(_)

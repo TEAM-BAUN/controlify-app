@@ -140,10 +140,23 @@ fn position(t: Text) -> usize {
         Text::UpToDateOn => 133,
         Text::NotCheckedYet => 134,
         Text::ViewRelease => 135,
+        Text::CheckTheCode => 136,
+        Text::SameCodeQuestion => 137,
+        Text::CodesMatch => 138,
+        Text::ConnectingTo => 139,
+        Text::PeerEndedSession => 140,
+        Text::OneFileSavedTo => 141,
+        Text::FilesSavedTo => 142,
+        Text::ScreenNotShared => 143,
+        Text::ScreenRecordingNeeded => 144,
+        Text::CaptureFailedHint => 145,
+        Text::WaitingForScreen => 146,
+        Text::NoScreenTitle => 147,
+        Text::NoScreenHint => 148,
     }
 }
 
-const VARIANTS: usize = 136;
+const VARIANTS: usize = 149;
 
 #[test]
 fn every_text_nonempty_in_both_langs() {
