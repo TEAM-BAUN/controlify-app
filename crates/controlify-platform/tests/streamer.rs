@@ -216,6 +216,17 @@ fn unchanged_frame_not_resent() {
     r.streamer.stop();
 }
 
+/// A viewer that confirms late sends `Quality` first; the frames it dropped
+/// before are sent again even if the screen has not changed.
+#[test]
+fn quality_change_resends_an_unchanged_frame() {
+    let r = rig();
+    until(&r.events, |m| matches!(m, Msg::Frame { .. }));
+    r.streamer.set_quality(QualitySetting::High);
+    until(&r.events, |m| matches!(m, Msg::Frame { .. }));
+    r.streamer.stop();
+}
+
 #[test]
 fn select_monitor_switches() {
     let r = rig();

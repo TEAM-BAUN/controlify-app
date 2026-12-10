@@ -304,7 +304,12 @@ impl<C: Capture> Loop<C> {
                 self.current = id;
                 self.last = None;
             }
-            Command::Quality(s) => self.quality = QualityController::new(s),
+            Command::Quality(s) => {
+                self.quality = QualityController::new(s);
+                // The viewer sends its quality once it shows frames (after
+                // the code check), so it gets the current screen at once.
+                self.last = None;
+            }
             Command::Stop => return Err(Stop),
         }
         Ok(())
