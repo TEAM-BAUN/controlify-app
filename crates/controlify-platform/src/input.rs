@@ -122,8 +122,16 @@ impl<B: InputBackend> Injector<B> {
                     return Ok(());
                 };
                 if *down {
-                    // A repeated down is OS auto-repeat: pass it through.
-                    if !self.held_keys.contains(&code) {
+                    if self.held_keys.contains(&code) {
+                        // shortcut: assumes the X server auto-repeats keys
+                        // held through XTest (Wayland targets are view-only),
+                        // so the viewer's repeats would double them; not yet
+                        // checked on X11 hardware. Elsewhere injected downs
+                        // do not repeat, so the viewer's repeats pass.
+                        if cfg!(target_os = "linux") {
+                            return Ok(());
+                        }
+                    } else {
                         self.held_keys.push(code);
                     }
                 } else if !remove(&mut self.held_keys, &code) {

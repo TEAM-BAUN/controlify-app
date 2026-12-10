@@ -6,12 +6,19 @@ fn key(hid_usage: u16, down: bool) -> Option<Msg> {
     Some(Msg::Key { hid_usage, down })
 }
 
+/// Injected downs do not auto-repeat on macOS or Windows, so a held key's
+/// repeats are forwarded; one up still releases it.
 #[test]
-fn autorepeat_down_not_forwarded_twice() {
+fn key_repeat_forwarded_for_keys_not_modifiers() {
     let mut t = InputTracker::new(false);
     assert_eq!(t.key(0x04, true), key(0x04, true));
-    assert_eq!(t.key(0x04, true), None);
+    assert_eq!(t.key(0x04, true), key(0x04, true));
     assert_eq!(t.key(0x04, false), key(0x04, false));
+    assert_eq!(t.key(0x04, false), None);
+    // Modifiers (0xE0..=0xE7) are sent once: the fallback path reports
+    // every modifier on each change.
+    assert_eq!(t.key(0xE1, true), key(0xE1, true));
+    assert_eq!(t.key(0xE1, true), None);
     assert!(t.button(MouseButton::Left, true).is_some());
     assert_eq!(t.button(MouseButton::Left, true), None);
 }

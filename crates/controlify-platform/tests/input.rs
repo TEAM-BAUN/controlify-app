@@ -175,10 +175,14 @@ fn up_without_down_is_dropped_and_repeat_passes() {
         down: false,
     })
     .unwrap();
-    assert_eq!(
-        rec.take(),
+    // macOS and Windows do not auto-repeat injected keys, so the viewer's
+    // repeats go through; the X server repeats them itself.
+    let expected = if cfg!(target_os = "linux") {
+        vec![Call::Key(a, true), Call::Key(a, false)]
+    } else {
         vec![Call::Key(a, true), Call::Key(a, true), Call::Key(a, false)]
-    );
+    };
+    assert_eq!(rec.take(), expected);
 }
 
 #[test]

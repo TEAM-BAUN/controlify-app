@@ -21,8 +21,9 @@ fn button_rank(b: &MouseButton) -> u8 {
     }
 }
 
-/// Remembers what the remote side holds down, so repeats are not forwarded and
-/// everything can be released when focus is lost.
+/// Remembers what the remote side holds down, so an up matches its down,
+/// modifier repeats are not forwarded, and everything can be released when
+/// focus is lost.
 pub struct InputTracker {
     swap: bool,
     /// Viewer usage -> usage sent while it is held, so an up undoes the
@@ -44,11 +45,17 @@ impl InputTracker {
         self.swap = swap;
     }
 
-    /// `None` for autorepeat (down while held) and for an up that was never down.
+    /// A repeated down of a held key is forwarded with the usage its first
+    /// down sent: injected downs do not auto-repeat on macOS or Windows, so
+    /// held Backspace or arrows would act once. Modifiers (0xE0..=0xE7) are
+    /// not repeated. `None` for those and for an up that was never down.
     pub fn key(&mut self, hid: u16, down: bool) -> Option<Msg> {
         let hid_usage = if down {
-            if self.keys.contains_key(&hid) {
-                return None;
+            if let Some(&sent) = self.keys.get(&hid) {
+                return (!(0xE0..=0xE7).contains(&hid)).then_some(Msg::Key {
+                    hid_usage: sent,
+                    down: true,
+                });
             }
             let sent = if self.swap { swap_cmd_ctrl(hid) } else { hid };
             self.keys.insert(hid, sent);
