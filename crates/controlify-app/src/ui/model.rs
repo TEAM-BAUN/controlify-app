@@ -128,6 +128,26 @@ impl ActiveSession {
     }
 }
 
+/// Shown in the main window after the other side (or the network) ended a
+/// session; a session ended here leaves none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EndNotice {
+    name: String,
+    saved: usize,
+}
+
+impl EndNotice {
+    /// The other side's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Files received and saved in that session.
+    pub fn saved(&self) -> usize {
+        self.saved
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum FileState {
     Active,
@@ -266,6 +286,8 @@ pub struct AppModel {
     stream_failed: Option<String>,
     frame_slot: Entity<FrameSlot>,
     files: Vec<FileRow>,
+    /// Waiting for the main window to show it.
+    end_notice: Option<EndNotice>,
     /// Where received files are saved (`RuntimeOptions::downloads`).
     downloads: PathBuf,
     /// Closing the main window calls this; tests observe it.
@@ -307,6 +329,7 @@ impl AppModel {
                 drop_image: Box::new(|image, cx| cx.drop_image(image, None)),
             }),
             files: Vec::new(),
+            end_notice: None,
             downloads: downloads_dir(),
             quit: Box::new(|cx| cx.quit()),
             reveal: Box::new(|path, cx| cx.reveal_path(path)),
@@ -477,8 +500,22 @@ impl AppModel {
                     started: cx.background_executor().now(),
                 });
             }
-            RuntimeEvent::SessionEnded { .. } => {
+            RuntimeEvent::SessionEnded { by_peer } => {
                 window_intents.push(WindowIntent::CloseSessionWindows);
+                // The runtime cannot tell a peer's Bye from a lost
+                // connection: both are `by_peer`.
+                self.end_notice = self
+                    .session
+                    .as_ref()
+                    .filter(|_| by_peer)
+                    .map(|s| EndNotice {
+                        name: s.peer.name.clone(),
+                        saved: self
+                            .files
+                            .iter()
+                            .filter(|f| matches!(f.state, FileState::Saved(_)))
+                            .count(),
+                    });
                 self.session = None;
                 self.monitors.clear();
                 self.view_only = None;
@@ -848,6 +885,11 @@ impl AppModel {
             .latest_version
             .as_deref()
             .filter(|v| newer_than(update::CURRENT, v).is_some())
+    }
+
+    /// The notice for a session the other side ended, once. Does not notify.
+    pub fn take_end_notice(&mut self) -> Option<EndNotice> {
+        self.end_notice.take()
     }
 
     /// The available version if its notice was never shown; marks it shown

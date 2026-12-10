@@ -9,7 +9,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use controlify_app::config::Config;
-use controlify_app::runtime::{Failure, PeerView, Requester, RuntimeCommand, RuntimeEvent, Target};
+use controlify_app::runtime::{
+    Failure, FileUpdate, PeerView, Requester, RuntimeCommand, RuntimeEvent, Target,
+};
 use controlify_app::text::{I18n, Lang};
 use controlify_app::ui::WindowManager;
 use controlify_app::ui::model::{AppModel, Overlay, RuntimePort, SessionView, WindowIntent};
@@ -643,4 +645,56 @@ fn connect_shows_connecting_until_the_runtime_answers(cx: &mut TestAppContext) {
     model.update(cx, |m, cx| m.cancel_outgoing(cx));
     assert_eq!(port.sent().last(), Some(&RuntimeCommand::CancelOutgoing));
     cx.read(|cx| assert_eq!(model.read(cx).overlay(), &Overlay::None));
+}
+
+fn saved_file(model: &Entity<AppModel>, id: u32, cx: &mut TestAppContext) {
+    let file = |update| RuntimeEvent::File(update);
+    apply(
+        model,
+        file(FileUpdate::Queued {
+            id,
+            name: format!("f{id}"),
+            size: 1,
+            outgoing: false,
+        }),
+        cx,
+    );
+    apply(
+        model,
+        file(FileUpdate::Saved {
+            id,
+            path: format!("/tmp/f{id}").into(),
+        }),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn session_ended_by_the_peer_leaves_a_notice(cx: &mut TestAppContext) {
+    let (_, model) = setup(cx, || true);
+    apply(&model, started(Mode::FileTransfer, false), cx);
+    saved_file(&model, 2, cx);
+    saved_file(&model, 4, cx);
+    apply(
+        &model,
+        RuntimeEvent::File(FileUpdate::Cancelled { id: 6 }),
+        cx,
+    );
+    apply(&model, RuntimeEvent::SessionEnded { by_peer: true }, cx);
+    let notice = model
+        .update(cx, |m, _| m.take_end_notice())
+        .expect("a notice");
+    assert_eq!(notice.name(), "Ada's Mac");
+    assert_eq!(notice.saved(), 2);
+    // Shown once.
+    assert_eq!(model.update(cx, |m, _| m.take_end_notice()), None);
+}
+
+#[gpui_kit::test]
+fn session_ended_here_leaves_no_notice(cx: &mut TestAppContext) {
+    let (_, model) = setup(cx, || true);
+    apply(&model, started(Mode::FileTransfer, true), cx);
+    saved_file(&model, 2, cx);
+    apply(&model, RuntimeEvent::SessionEnded { by_peer: false }, cx);
+    assert_eq!(model.update(cx, |m, _| m.take_end_notice()), None);
 }

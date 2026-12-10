@@ -18,6 +18,7 @@ use controlify_app::visibility::RECEIVE_WINDOW;
 use controlify_net::msg::Mode;
 use fake_port::FakePort;
 use gpui_kit::base::Root;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, Context, Entity, TestAppContext, VisualTestContext, Window, WindowHandle, px, size,
@@ -420,4 +421,32 @@ fn mode_tabs_show_labels(cx: &mut TestAppContext) {
         }
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn session_ended_by_the_peer_shows_a_notification(cx: &mut TestAppContext) {
+    let o = open(cx);
+    let started = RuntimeEvent::SessionStarted {
+        mode: Mode::RemoteControl,
+        initiator: true,
+        peer: Requester {
+            id: "K7F29QX4".into(),
+            name: "Mac Studio".into(),
+            os: "macos".into(),
+            ip: None,
+        },
+    };
+    let count = |o: &Opened, cx: &mut TestAppContext| {
+        cx.update_window(o.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.notifications(cx).len()
+        })
+        .unwrap()
+    };
+    apply(&o.model, started.clone(), cx);
+    apply(&o.model, RuntimeEvent::SessionEnded { by_peer: false }, cx);
+    assert_eq!(count(&o, cx), 0);
+    apply(&o.model, started, cx);
+    apply(&o.model, RuntimeEvent::SessionEnded { by_peer: true }, cx);
+    assert_eq!(count(&o, cx), 1);
 }

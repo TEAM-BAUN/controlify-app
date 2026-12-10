@@ -31,7 +31,7 @@ use crate::config::clean_device_name;
 use crate::runtime::PeerView;
 use crate::text::{I18n, Lang, Text, fill, t};
 use crate::ui::WindowManager;
-use crate::ui::model::{AppModel, Overlay, WindowIntent};
+use crate::ui::model::{AppModel, EndNotice, Overlay, WindowIntent};
 use crate::ui::request_dialogs::{
     open_confirm, open_connecting, open_incoming, open_result, open_waiting,
 };
@@ -94,6 +94,7 @@ impl MainWindow {
                 this.sync(window, cx);
                 this.sync_overlay(window, cx);
                 this.sync_update(window, cx);
+                this.sync_end_notice(window, cx);
                 cx.notify();
             }),
         ];
@@ -178,6 +179,29 @@ impl MainWindow {
                 }),
             cx,
         );
+    }
+
+    /// Says that the other side ended the session, and where the files it
+    /// sent were saved, since the session windows close without a word.
+    fn sync_end_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(notice) = self.model.update(cx, |m, _| m.take_end_notice()) else {
+            return;
+        };
+        let title = fill(t(cx, Text::PeerEndedSession), &[("name", notice.name())]);
+        let downloads = self.model.read(cx).downloads().display().to_string();
+        let saved = match notice.saved() {
+            0 => None,
+            1 => Some(fill(t(cx, Text::OneFileSavedTo), &[("path", &downloads)])),
+            n => Some(fill(
+                t(cx, Text::FilesSavedTo),
+                &[("n", &n.to_string()), ("path", &downloads)],
+            )),
+        };
+        let notification = match saved {
+            Some(message) => Notification::info(message).title(title),
+            None => Notification::info(title),
+        };
+        window.push_notification(notification.id::<EndNotice>(), cx);
     }
 
     /// Copies the model's peers, selection and typed address into the list
