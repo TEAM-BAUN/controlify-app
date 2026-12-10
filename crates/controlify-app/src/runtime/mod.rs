@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -246,6 +246,8 @@ pub enum RuntimeEvent {
 pub struct Runtime {
     tx: Sender<Input>,
     frame: FrameSlot,
+    /// Disconnects when the coordinator thread ends.
+    stopped: Arc<Mutex<Receiver<()>>>,
 }
 
 impl Runtime {
@@ -256,14 +258,33 @@ impl Runtime {
         let (tx, rx) = mpsc::channel();
         let coordinator = Coordinator::new(opts, Box::new(on_event), tx.clone())?;
         let frame = coordinator.frame_slot.clone();
+        let (running, stopped) = mpsc::channel::<()>();
         thread::Builder::new()
             .name("controlify-runtime".into())
-            .spawn(move || coordinator.run(&rx))?;
-        Ok(Runtime { tx, frame })
+            .spawn(move || {
+                let _running = running;
+                coordinator.run(&rx)
+            })?;
+        Ok(Runtime {
+            tx,
+            frame,
+            stopped: Arc::new(Mutex::new(stopped)),
+        })
     }
 
     pub fn send(&self, cmd: RuntimeCommand) {
         let _ = self.tx.send(Input::Command(cmd));
+    }
+
+    /// Sends `Shutdown` and waits up to `timeout` for the coordinator to
+    /// finish (held keys released, `.part` files deleted). True if it did.
+    pub fn shutdown(&self, timeout: Duration) -> bool {
+        self.send(RuntimeCommand::Shutdown);
+        // The coordinator thread holds the sender and drops it on exit.
+        matches!(
+            self.stopped.lock().unwrap().recv_timeout(timeout),
+            Err(RecvTimeoutError::Disconnected)
+        )
     }
 
     /// The newest decoded frame, emptying the slot (the next frame then

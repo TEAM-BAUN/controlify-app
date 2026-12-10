@@ -1,8 +1,10 @@
 //! Connects the runtime thread to the GPUI app: runtime events reach
 //! [`AppModel::apply`] on the main thread, and the resulting window intents
-//! go to the [`WindowManager`].
+//! go to the [`WindowManager`]. Quitting waits (up to 1 s) for the runtime to
+//! release held keys and delete partial downloads.
 
 use std::io;
+use std::time::Duration;
 
 use controlify_platform::jpeg::Bgra;
 use futures::StreamExt;
@@ -12,6 +14,9 @@ use gpui_kit::{App, WeakEntity};
 use crate::runtime::{Runtime, RuntimeCommand, RuntimeOptions};
 use crate::ui::WindowManager;
 use crate::ui::model::{AppModel, RuntimePort};
+
+/// How long quitting waits for the runtime's teardown.
+const QUIT_WAIT: Duration = Duration::from_secs(1);
 
 pub struct RuntimeBridge {
     runtime: Runtime,
@@ -45,7 +50,12 @@ impl RuntimeBridge {
         .detach();
         let quit = runtime.clone();
         cx.on_app_quit(move |_| {
-            quit.send(RuntimeCommand::Shutdown);
+            // Blocks here: GPUI polls quit futures for only 200 ms, and the
+            // teardown (key-ups to the injector, `.part` deletion) must end
+            // before the process does.
+            if !quit.shutdown(QUIT_WAIT) {
+                log::warn!("runtime did not stop within {QUIT_WAIT:?}");
+            }
             async {}
         })
         .detach();

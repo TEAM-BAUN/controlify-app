@@ -256,3 +256,17 @@ fn directory_is_rejected() {
     );
     b.assert_none(Duration::from_millis(300), |e| file(e).is_some());
 }
+
+/// What quit relies on: `shutdown` returns once the runtime has cleaned up.
+#[test]
+fn shutdown_returns_after_the_part_is_gone() {
+    let (mut a, mut b) = pair();
+    let src = tempfile::tempdir().unwrap();
+    send(&mut a, big_file(&src));
+    wait_incoming_progress(&mut b);
+    assert!(has_part(b.downloads.path()));
+    assert!(b.runtime.shutdown(Duration::from_secs(1)));
+    assert!(entries(b.downloads.path()).is_empty());
+    // Already stopped: returns at once.
+    assert!(b.runtime.shutdown(Duration::from_secs(1)));
+}
