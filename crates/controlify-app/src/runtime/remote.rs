@@ -283,6 +283,11 @@ impl Coordinator {
     pub(super) fn remote_command(&mut self, cmd: RuntimeCommand) {
         let viewer = self.remote.as_ref().map(|r| r.viewer);
         let session = self.active().map(|(_, s)| s);
+        // A pick in the viewer lasts for its session only; the start quality
+        // changes only through Settings.
+        if let RuntimeCommand::SetDefaultQuality(q) = &cmd {
+            self.opts.quality = q.clone();
+        }
         match cmd {
             RuntimeCommand::Input(msg) => {
                 if let (Some(true), Some(s)) = (viewer, session)
@@ -291,8 +296,7 @@ impl Coordinator {
                     let _ = s.send(msg);
                 }
             }
-            RuntimeCommand::SetQuality(q) => {
-                self.opts.quality = q.clone();
+            RuntimeCommand::SetQuality(q) | RuntimeCommand::SetDefaultQuality(q) => {
                 if let (Some(true), Some(s)) = (viewer, session) {
                     let _ = s.send(Msg::Quality(q));
                 }

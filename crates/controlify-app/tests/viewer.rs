@@ -500,7 +500,7 @@ fn default_quality_change_updates_the_viewer_select(cx: &mut TestAppContext) {
     cx.read(|cx| assert_eq!(header.read(cx).quality(cx), Some(Quality::Low)));
     assert_eq!(
         o.port.sent(),
-        vec![RuntimeCommand::SetQuality(Quality::Low)]
+        vec![RuntimeCommand::SetDefaultQuality(Quality::Low)]
     );
 }
 

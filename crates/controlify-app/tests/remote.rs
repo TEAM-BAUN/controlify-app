@@ -16,6 +16,7 @@ use controlify_platform::keymap::os_key;
 use controlify_platform::monitor::{Capture, Monitor};
 
 const FRAME_SIZE: (u32, u32) = (64, 48);
+const HALF_SIZE: (u32, u32) = (32, 24);
 const KEY_A: u16 = 0x04;
 const KEY_B: u16 = 0x05;
 
@@ -343,4 +344,42 @@ fn late_confirm_still_gets_monitors_view_only_and_a_frame() {
             .any(|e| matches!(e, RuntimeEvent::Monitors(l) if l.len() == 2))
     );
     assert!(log.contains(&RuntimeEvent::ViewOnly(Some(ViewOnlyReason::Unsupported))));
+}
+
+/// Waits for frames to settle and returns the newest frame's size.
+fn settled_frame_size(viewer: &mut TestPeer) -> (u32, u32) {
+    viewer.wait_for(WAIT, frame_ready);
+    // Frames keep coming (every grab differs); let a quality change land.
+    thread::sleep(Duration::from_millis(400));
+    let _ = viewer.runtime.take_frame();
+    viewer.wait_for(WAIT, frame_ready);
+    let frame = viewer.runtime.take_frame().expect("a frame");
+    (frame.width, frame.height)
+}
+
+fn end_and_restart(p: &mut Pair) {
+    p.viewer.send(RuntimeCommand::EndSession);
+    for peer in [&mut p.viewer, &mut p.target] {
+        peer.wait_for(WAIT, |e| matches!(e, RuntimeEvent::SessionEnded { .. }));
+    }
+    start_session(&mut p.viewer, &mut p.target, Mode::RemoteControl);
+}
+
+#[test]
+fn viewer_quality_pick_does_not_carry_to_the_next_session() {
+    let mut p = session(true);
+    p.viewer.send(RuntimeCommand::SetQuality(Quality::Low));
+    assert_eq!(settled_frame_size(&mut p.viewer), HALF_SIZE);
+    end_and_restart(&mut p);
+    assert_eq!(settled_frame_size(&mut p.viewer), FRAME_SIZE);
+}
+
+#[test]
+fn default_quality_applies_now_and_to_the_next_session() {
+    let mut p = session(true);
+    p.viewer
+        .send(RuntimeCommand::SetDefaultQuality(Quality::Low));
+    assert_eq!(settled_frame_size(&mut p.viewer), HALF_SIZE);
+    end_and_restart(&mut p);
+    assert_eq!(settled_frame_size(&mut p.viewer), HALF_SIZE);
 }

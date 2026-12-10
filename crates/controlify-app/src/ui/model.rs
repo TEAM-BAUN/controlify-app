@@ -754,15 +754,16 @@ impl AppModel {
         cx.notify();
     }
 
-    /// The start quality of new viewer sessions. `SetQuality` also updates
-    /// the runtime's start value (and a running viewer session's stream).
+    /// The start quality of new viewer sessions. `SetDefaultQuality` also
+    /// changes a running viewer session's stream; a pick in the viewer
+    /// (`SetQuality`) changes only its own session.
     pub fn set_default_quality(&mut self, quality: Quality, cx: &mut Context<Self>) {
         if self.config.quality == quality {
             return;
         }
         self.config.quality = quality.clone();
         self.save_config();
-        self.port.send(RuntimeCommand::SetQuality(quality));
+        self.port.send(RuntimeCommand::SetDefaultQuality(quality));
         cx.notify();
     }
 

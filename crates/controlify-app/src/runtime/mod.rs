@@ -140,7 +140,11 @@ pub enum RuntimeCommand {
     EndSession,
     Input(Msg),
     SetViewOnly(bool),
+    /// The running viewer session's quality only (the viewer's own pick).
     SetQuality(Quality),
+    /// The start quality of every later viewer session (Settings); also
+    /// applies to a running one.
+    SetDefaultQuality(Quality),
     SendFiles(Vec<PathBuf>),
     CancelFile(u32),
     Shutdown,
@@ -453,7 +457,8 @@ impl Coordinator {
             RuntimeCommand::EndSession => self.end_session_locally(),
             cmd @ (RuntimeCommand::Input(_)
             | RuntimeCommand::SetViewOnly(_)
-            | RuntimeCommand::SetQuality(_)) => self.remote_command(cmd),
+            | RuntimeCommand::SetQuality(_)
+            | RuntimeCommand::SetDefaultQuality(_)) => self.remote_command(cmd),
             RuntimeCommand::SendFiles(paths) => self.send_files(paths),
             RuntimeCommand::CancelFile(id) => self.cancel_file(id),
             RuntimeCommand::Shutdown => unreachable!("handled by run"),
