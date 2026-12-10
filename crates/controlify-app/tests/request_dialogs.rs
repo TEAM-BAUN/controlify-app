@@ -273,6 +273,55 @@ fn tab_tab_space_does_not_accept_before_arming(cx: &mut TestAppContext) {
     assert!(!accepted(&o));
 }
 
+/// After arming: `keys` pressed in order, each on a fresh frame.
+fn armed_then(keys: &[&str], cx: &mut TestAppContext) -> Opened {
+    let o = open_incoming(cx);
+    arm(cx);
+    render(&o, cx);
+    for key in keys {
+        press(&o, key, cx);
+    }
+    o
+}
+
+#[gpui_kit::test]
+fn armed_tab_tab_enter_does_not_accept(cx: &mut TestAppContext) {
+    let o = armed_then(&["tab", "tab", "enter"], cx);
+    assert!(o.port.sent().is_empty());
+    assert!(shows(&o, "allow", cx));
+}
+
+#[gpui_kit::test]
+fn armed_tab_tab_space_accepts(cx: &mut TestAppContext) {
+    let o = armed_then(&["tab", "tab", "space"], cx);
+    assert_eq!(
+        o.port.sent(),
+        vec![RuntimeCommand::Answer {
+            request: 7,
+            accept: true
+        }]
+    );
+}
+
+#[gpui_kit::test]
+fn armed_tab_space_declines(cx: &mut TestAppContext) {
+    let o = armed_then(&["tab", "space"], cx);
+    assert_eq!(
+        o.port.sent(),
+        vec![RuntimeCommand::Answer {
+            request: 7,
+            accept: false
+        }]
+    );
+}
+
+#[gpui_kit::test]
+fn armed_space_or_enter_without_tab_does_nothing(cx: &mut TestAppContext) {
+    let o = armed_then(&["space", "enter"], cx);
+    assert!(o.port.sent().is_empty());
+    assert!(shows(&o, "allow", cx));
+}
+
 #[gpui_kit::test]
 fn allow_double_click_answers_once(cx: &mut TestAppContext) {
     let o = open_incoming(cx);
