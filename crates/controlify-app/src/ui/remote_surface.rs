@@ -4,6 +4,10 @@
 //! Keys come from `RawKeyListener` (physical keys) while the surface has
 //! focus and the window is active. Where it cannot start (Wayland, test
 //! windows) GPUI key events are mapped on a US layout instead.
+//!
+//! gpui-kit's `Root` binds Tab and Shift+Tab to focus moves, and a bound key
+//! never reaches `on_key_down`. The surface binds both itself (the deeper
+//! context wins), so focus stays and, on the fallback path, Tab is sent.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -17,9 +21,10 @@ use controlify_platform::rawkeys::{RawKey, RawKeyListener};
 use futures::StreamExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    Pixels, Point, ScrollEvent, Subscription, Task, TestSupportExt as _, Window, canvas, div, img,
+    App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable, Global, KeyBinding,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Point, ScrollEvent, Subscription, Task, TestSupportExt as _,
+    Window, actions, canvas, div, img,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
@@ -27,6 +32,27 @@ use crate::input_tracker::{InputTracker, default_swap, fallback_hid, modifier_hi
 use crate::runtime::RuntimeCommand;
 use crate::ui::model::{AppModel, FrameSlot};
 use crate::ui::theme::AppColors;
+
+actions!(remote_surface, [RemoteTab, RemoteTabPrev]);
+
+const KEY_CONTEXT: &str = "RemoteSurface";
+const HID_TAB: u16 = 0x2B;
+
+/// Marks the surface's key bindings as registered (once per app).
+struct KeysBound;
+
+impl Global for KeysBound {}
+
+fn bind_keys(cx: &mut App) {
+    if cx.has_global::<KeysBound>() {
+        return;
+    }
+    cx.set_global(KeysBound);
+    cx.bind_keys([
+        KeyBinding::new("tab", RemoteTab, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", RemoteTabPrev, Some(KEY_CONTEXT)),
+    ]);
+}
 
 pub struct RemoteSurface {
     model: Entity<AppModel>,
@@ -48,6 +74,7 @@ pub struct RemoteSurface {
 
 impl RemoteSurface {
     pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind_keys(cx);
         let slot = model.read(cx).frame_slot();
         let peer_os = model.read(cx).session().map(|s| s.peer().os.clone());
         let swap = default_swap(std::env::consts::OS, peer_os.as_deref());
@@ -253,6 +280,16 @@ impl RemoteSurface {
         }
     }
 
+    /// Tab or Shift+Tab (Shift is tracked as a modifier). Handling the
+    /// action keeps focus on the surface; the raw listener already sent the
+    /// key (or swallowed it), so only the fallback path sends it here. The
+    /// key-up comes through `key_up`.
+    fn tab(&mut self, cx: &mut Context<Self>) {
+        if self.fallback_keys() {
+            self.key(HID_TAB, true, cx);
+        }
+    }
+
     fn key_up(&mut self, ev: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(hid) = fallback_hid(&ev.keystroke.key) {
             self.key(hid, false, cx);
@@ -292,8 +329,9 @@ impl Render for RemoteSurface {
             .id("remote-surface")
             .test_support()
             .track_focus(&self.focus)
-            // No actions are bound here, so keys are not consumed.
-            .key_context("RemoteSurface")
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &RemoteTab, _, cx| this.tab(cx)))
+            .on_action(cx.listener(|this, _: &RemoteTabPrev, _, cx| this.tab(cx)))
             .relative()
             .size_full()
             .overflow_hidden()

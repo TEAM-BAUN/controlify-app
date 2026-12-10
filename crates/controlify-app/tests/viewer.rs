@@ -19,8 +19,8 @@ use fake_port::FakePort;
 use gpui_kit::base::Root;
 use gpui_kit::test::{TestEventExt, TestWindowExt};
 use gpui_kit::{
-    AppContext, Context, Entity, TestAppContext, VisualTestContext, Window, WindowHandle, point,
-    px, size,
+    AppContext, Context, Entity, Modifiers, TestAppContext, VisualTestContext, Window,
+    WindowHandle, point, px, size,
 };
 
 /// The test window's width; `open` makes the surface below the header square.
@@ -184,6 +184,43 @@ fn typing_sends_hid_keys(cx: &mut TestAppContext) {
                 down: false
             }),
         ]
+    );
+}
+
+fn key(hid_usage: u16, down: bool) -> RuntimeCommand {
+    RuntimeCommand::Input(Msg::Key { hid_usage, down })
+}
+
+/// Root binds Tab and Shift+Tab to focus moves; on the surface they are
+/// keys for the remote side and focus stays.
+#[gpui_kit::test]
+fn tab_goes_to_the_remote_and_keeps_focus(cx: &mut TestAppContext) {
+    let o = open(cx);
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.press("tab", cx);
+        assert_eq!(window.find("remote-surface").focused(), Some(true));
+        window.change_modifiers(Modifiers::shift(), cx);
+        window.press("tab", cx);
+        window.change_modifiers(Modifiers::none(), cx);
+        assert_eq!(window.find("remote-surface").focused(), Some(true));
+        window.press("a", cx);
+    })
+    .unwrap();
+    let sent = o.port.sent();
+    let shift = 0xE1;
+    assert_eq!(
+        sent,
+        vec![
+            key(0x2B, true),
+            key(0x2B, false),
+            key(shift, true),
+            key(0x2B, true),
+            key(0x2B, false),
+            key(shift, false),
+            key(0x04, true),
+            key(0x04, false),
+        ],
+        "{sent:?}"
     );
 }
 
