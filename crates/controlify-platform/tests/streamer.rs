@@ -343,3 +343,30 @@ fn capture_failure_reported() {
     }
     streamer.stop();
 }
+
+/// A capture that keeps failing (macOS without Screen Recording) is
+/// reported once; the loop keeps retrying.
+#[test]
+fn repeated_grab_errors_reported_once() {
+    let fake = FakeCapture::new();
+    *fake.mode.lock().unwrap() = Mode::Failing;
+    let r = rig_with(fake);
+    let failed = |e: &StreamerEvent| matches!(e, StreamerEvent::Failed(_));
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let e = r.app.recv_timeout(WAIT).expect("Failed");
+        if failed(&e) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    let grabs = r.fake.grabs.load(Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(2500));
+    let later: Vec<_> = r.app.try_iter().collect();
+    assert!(!later.iter().any(failed), "reported twice");
+    assert!(
+        r.fake.grabs.load(Ordering::SeqCst) > grabs,
+        "stopped retrying"
+    );
+    r.streamer.stop();
+}

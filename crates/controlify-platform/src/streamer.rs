@@ -32,6 +32,9 @@ pub const RESTART_AFTER: Duration = Duration::from_secs(3);
 /// Wait between attempts once capture keeps failing.
 pub const ERROR_BACKOFF: Duration = Duration::from_secs(1);
 const ERRORS_BEFORE_BACKOFF: u32 = 3;
+/// Consecutive grab errors after which the app hears `Failed` (about 1 s:
+/// the first three come at once, then the backoff starts).
+pub const ERRORS_BEFORE_FAILED: u32 = 4;
 
 /// What the app hears from the streamer thread.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +42,9 @@ pub enum StreamerEvent {
     /// The monitor list, at start and whenever it changes; the app passes it
     /// to the input thread.
     Monitors(Vec<Monitor>),
-    /// Streaming stopped for good (no capture, no monitors).
+    /// Streaming stopped for good (no capture, no monitors), or capture
+    /// keeps failing: sent once after [`ERRORS_BEFORE_FAILED`] grab errors in
+    /// a row while the loop keeps retrying (macOS without Screen Recording).
     Failed(PlatformError),
 }
 
@@ -154,6 +159,7 @@ impl<C: Capture> Loop<C> {
         let mut last_frame = Instant::now();
         let mut last_check = Instant::now();
         let mut errors = 0;
+        let mut reported = false;
         loop {
             if self.handle_commands().is_err() {
                 return;
@@ -182,8 +188,14 @@ impl<C: Capture> Loop<C> {
                     self.on_silence(&mut last_frame, &mut last_check)
                 }
                 Err(PlatformError::NoMonitor(_)) => self.announce(None),
-                Err(_) => {
+                Err(e) => {
                     errors += 1;
+                    if errors == ERRORS_BEFORE_FAILED && !reported {
+                        // shortcut: no "recovered" event follows if capture
+                        // works again; add one if the UI should clear it.
+                        reported = true;
+                        (self.on_event)(StreamerEvent::Failed(e));
+                    }
                     if errors < ERRORS_BEFORE_BACKOFF {
                         Ok(())
                     } else {
