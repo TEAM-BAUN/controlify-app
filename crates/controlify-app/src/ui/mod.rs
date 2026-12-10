@@ -38,6 +38,8 @@ use viewer::ViewerWindow;
 /// [`WindowIntent`]s. Lives as a GPUI global.
 #[derive(Default)]
 pub struct WindowManager {
+    /// The main window, for `RequestAttention`.
+    main: Option<AnyWindowHandle>,
     session: Vec<AnyWindowHandle>,
     permissions: Option<AnyWindowHandle>,
     settings: Option<AnyWindowHandle>,
@@ -53,6 +55,11 @@ enum Slot {
 }
 
 impl WindowManager {
+    /// Registers the main window (`MainWindow::new` calls this).
+    pub fn set_main(handle: AnyWindowHandle, cx: &mut App) {
+        cx.default_global::<WindowManager>().main = Some(handle);
+    }
+
     pub fn execute(intents: Vec<WindowIntent>, model: &Entity<AppModel>, cx: &mut App) {
         for intent in intents {
             match intent {
@@ -127,6 +134,12 @@ impl WindowManager {
                     |model, window, cx| cx.new(|cx| PermissionsWindow::new(model, window, cx)),
                 ),
                 WindowIntent::OpenPermissions => {}
+                WindowIntent::RequestAttention => {
+                    if let Some(main) = cx.default_global::<WindowManager>().main {
+                        // GPUI does nothing while the window is active.
+                        let _ = main.update(cx, |_, window, _| window.request_attention());
+                    }
+                }
                 WindowIntent::OpenSettings => open(
                     Slot::Settings,
                     WindowOptions {

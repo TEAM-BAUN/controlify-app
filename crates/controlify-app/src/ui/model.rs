@@ -89,6 +89,9 @@ pub enum WindowIntent {
     CloseSessionWindows,
     OpenPermissions,
     OpenSettings,
+    /// Asks the OS to draw attention to the main window (dock bounce,
+    /// taskbar flash, X11 urgency); never takes focus.
+    RequestAttention,
 }
 
 #[derive(Debug, Clone)]
@@ -410,6 +413,7 @@ impl AppModel {
                 {
                     window_intents.push(WindowIntent::OpenPermissions);
                 }
+                window_intents.push(WindowIntent::RequestAttention);
                 self.overlay = Overlay::Incoming {
                     request,
                     from,

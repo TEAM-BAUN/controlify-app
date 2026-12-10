@@ -117,6 +117,7 @@ impl MainWindow {
                 }
             }
         });
+        WindowManager::set_main(window.window_handle(), cx);
         let mut this = MainWindow {
             model,
             address,

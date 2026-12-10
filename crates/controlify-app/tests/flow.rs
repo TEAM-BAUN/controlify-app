@@ -91,7 +91,9 @@ fn frame(shade: u8) -> Bgra {
 fn incoming_then_accept_opens_notifier(cx: &mut TestAppContext) {
     let (port, model) = setup(cx, || true);
     let intents = apply(&model, incoming(Mode::RemoteControl), cx);
-    assert!(intents.is_empty(), "permissions granted: {intents:?}");
+    // Permissions granted: only the attention request (dock bounce or
+    // taskbar flash; no focus change).
+    assert_eq!(intents, vec![WindowIntent::RequestAttention]);
     cx.read(|cx| {
         assert!(matches!(
             model.read(cx).overlay(),
@@ -126,13 +128,19 @@ fn incoming_control_without_permissions_opens_guide(cx: &mut TestAppContext) {
     let (_, model) = setup(cx, || false);
     let intents = apply(&model, incoming(Mode::RemoteControl), cx);
     if cfg!(target_os = "macos") {
-        assert_eq!(intents, vec![WindowIntent::OpenPermissions]);
+        assert_eq!(
+            intents,
+            vec![
+                WindowIntent::OpenPermissions,
+                WindowIntent::RequestAttention
+            ]
+        );
     } else {
-        assert!(intents.is_empty());
+        assert_eq!(intents, vec![WindowIntent::RequestAttention]);
     }
     // File transfer needs no permission.
     let intents = apply(&model, incoming(Mode::FileTransfer), cx);
-    assert!(intents.is_empty());
+    assert_eq!(intents, vec![WindowIntent::RequestAttention]);
 }
 
 #[gpui_kit::test]
