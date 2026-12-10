@@ -13,11 +13,11 @@ use controlify_app::ui::model::AppModel;
 use controlify_app::ui::notifier::{NotifierWindow, notifier_height};
 use controlify_app::ui::theme;
 use controlify_net::msg::Mode;
-use controlify_platform::permissions::{Capabilities, Limitation};
+use controlify_platform::permissions::{Capabilities, Limitation, Pane};
 use fake_port::FakePort;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext, Context, TestAppContext, Window, WindowHandle, px, size};
+use gpui_kit::{AppContext, Context, Entity, TestAppContext, Window, WindowHandle, px, size};
 
 const MAC: Capabilities = Capabilities {
     capture: true,
@@ -27,17 +27,30 @@ const MAC: Capabilities = Capabilities {
 
 struct Opened {
     port: FakePort,
+    model: Entity<AppModel>,
     window: WindowHandle<Root>,
 }
 
-/// A notifier for an active session where this side is the target.
+/// A notifier for an active session where this side is the target, with
+/// every macOS permission granted.
 fn open(mode: Mode, caps: Capabilities, cx: &mut TestAppContext) -> Opened {
+    open_with(mode, caps, |_| true, cx)
+}
+
+fn open_with(
+    mode: Mode,
+    caps: Capabilities,
+    granted: fn(Pane) -> bool,
+    cx: &mut TestAppContext,
+) -> Opened {
     cx.update(gpui_kit::init);
     cx.update(theme::apply);
     cx.update(|cx| cx.set_global(I18n(Lang::En)));
     let port = FakePort::default();
     let model = cx.new(|cx| {
-        AppModel::new(Rc::new(port.clone()), Config::defaults(), cx).with_capabilities(caps)
+        AppModel::new(Rc::new(port.clone()), Config::defaults(), cx)
+            .with_capabilities(caps)
+            .with_pane_check(granted)
     });
     model.update(cx, |m, cx| {
         m.apply(
@@ -55,16 +68,21 @@ fn open(mode: Mode, caps: Capabilities, cx: &mut TestAppContext) -> Opened {
             cx,
         )
     });
+    let view_model = model.clone();
     let window = cx.open_window(
         size(px(340.), px(274.)),
         move |window: &mut Window, cx: &mut Context<Root>| {
-            let view = cx.new(|cx| NotifierWindow::new(model, mode, window, cx));
+            let view = cx.new(|cx| NotifierWindow::new(view_model, mode, window, cx));
             Root::new(view, window, cx)
         },
     );
     cx.run_until_parked();
     port.commands.borrow_mut().clear();
-    Opened { port, window }
+    Opened {
+        port,
+        model,
+        window,
+    }
 }
 
 #[gpui_kit::test]
@@ -179,15 +197,17 @@ fn window_fits_its_content(cx: &mut TestAppContext) {
         input: false,
         note: Some(Limitation::WaylandViewOnly),
     };
+    let missing: fn(Pane) -> bool = |pane| pane != Pane::ScreenRecording;
     for lang in [Lang::En, Lang::Tr] {
-        for (mode, caps) in [
-            (Mode::RemoteControl, windows),
-            (Mode::RemoteControl, wayland),
-            (Mode::RemoteControl, MAC),
-            (Mode::FileTransfer, MAC),
+        for (mode, caps, granted) in [
+            (Mode::RemoteControl, windows, missing),
+            (Mode::RemoteControl, wayland, missing),
+            (Mode::RemoteControl, MAC, missing),
+            (Mode::RemoteControl, MAC, |_: Pane| true),
+            (Mode::FileTransfer, MAC, missing),
         ] {
-            let estimate = notifier_height(&mode, caps);
-            let o = open(mode, caps, cx);
+            let o = open_with(mode.clone(), caps, granted, cx);
+            let estimate = cx.read(|cx| notifier_height(&mode, o.model.read(cx)));
             cx.update(|cx| cx.set_global(I18n(lang)));
             cx.update_window(o.window.into(), |_, window, cx| window.render_frame(cx))
                 .unwrap();
@@ -210,4 +230,50 @@ fn window_fits_its_content(cx: &mut TestAppContext) {
             .unwrap();
         }
     }
+}
+
+fn shows(o: &Opened, id: &'static str, cx: &mut TestAppContext) -> bool {
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some_and(|e| e.visible())
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn stream_failure_shows_a_notice(cx: &mut TestAppContext) {
+    let o = open(Mode::RemoteControl, MAC, cx);
+    assert!(!shows(&o, "screen-not-shared", cx));
+    o.model.update(cx, |m, cx| {
+        m.apply(
+            RuntimeEvent::StreamFailed("capture failed".into()),
+            &mut Vec::new(),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(shows(&o, "screen-not-shared", cx));
+}
+
+/// Screen Recording missing on a Mac: the notice shows before any failure.
+#[gpui_kit::test]
+fn missing_screen_recording_shows_a_notice(cx: &mut TestAppContext) {
+    let o = open_with(
+        Mode::RemoteControl,
+        MAC,
+        |pane| pane != Pane::ScreenRecording,
+        cx,
+    );
+    assert_eq!(
+        shows(&o, "screen-not-shared", cx),
+        cfg!(target_os = "macos")
+    );
+    // A file session shares no screen.
+    let o = open_with(
+        Mode::FileTransfer,
+        MAC,
+        |pane| pane != Pane::ScreenRecording,
+        cx,
+    );
+    assert!(!shows(&o, "screen-not-shared", cx));
 }

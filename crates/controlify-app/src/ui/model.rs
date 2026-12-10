@@ -974,6 +974,13 @@ impl AppModel {
         self.stream_failed.as_deref()
     }
 
+    /// Controlled side: this screen cannot be streamed, because capture
+    /// failed or (macOS) Screen Recording is not granted.
+    pub fn screen_not_shared(&self) -> bool {
+        self.stream_failed.is_some()
+            || (cfg!(target_os = "macos") && !self.permission_granted(Pane::ScreenRecording))
+    }
+
     /// Observe this, not the model, to redraw on new frames.
     pub fn frame_slot(&self) -> Entity<FrameSlot> {
         self.frame_slot.clone()

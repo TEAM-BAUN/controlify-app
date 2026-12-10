@@ -92,7 +92,7 @@ impl WindowManager {
                     )
                 }
                 WindowIntent::OpenNotifier(mode) => {
-                    let height = notifier_height(&mode, model.read(cx).capabilities());
+                    let height = notifier_height(&mode, model.read(cx));
                     let options = WindowOptions {
                         titlebar: Some(TitlebarOptions {
                             title: Some("Controlify".into()),

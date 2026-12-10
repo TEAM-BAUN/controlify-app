@@ -18,7 +18,8 @@
 //!
 //! The session notifier on the controlled side: `13:469` (remote control
 //! with the Windows note, forced on every OS), `19:876` (remote control with
-//! this machine's own capabilities) and `13:498` (file transfer).
+//! this machine's own capabilities), `13:498` (file transfer) and
+//! `screen-failed` (remote control, capture failed).
 //!
 //! The file transfer window `14:441` with synthetic rows: sending (live
 //! progress and rate), queued, sent, cancelled; receiving (live), received
@@ -164,7 +165,14 @@ fn open_notifier(model: &gpui_kit::Entity<AppModel>, state: &str, cx: &mut App) 
             },
             &mut intents,
             cx,
-        )
+        );
+        if state == "screen-failed" {
+            m.apply(
+                RuntimeEvent::StreamFailed("no permission".into()),
+                &mut intents,
+                cx,
+            );
+        }
     });
     intents.retain(|i| matches!(i, WindowIntent::OpenNotifier(_)));
     WindowManager::execute(intents, model, cx);
@@ -307,7 +315,8 @@ fn main() {
                 let frame = viewer.then(|| synthetic_frame(2560, 1600));
                 Rc::new(Demo(RefCell::new(frame)))
             };
-            let notifier = ["13:469", "19:876", "13:498"].contains(&state.as_str());
+            let notifier =
+                ["13:469", "19:876", "13:498", "screen-failed"].contains(&state.as_str());
             let windows_note = state == "13:469";
             let model = cx.new(|cx| {
                 let model = AppModel::new(port, config, cx)

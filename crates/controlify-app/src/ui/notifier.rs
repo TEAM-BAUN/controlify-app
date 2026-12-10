@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use controlify_net::msg::Mode;
-use controlify_platform::permissions::{Capabilities, Limitation};
+use controlify_platform::permissions::Limitation;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -24,11 +24,12 @@ use crate::ui::widgets::icon_tile::icon_tile;
 use crate::ui::widgets::notice::{NoticeKind, notice};
 use crate::ui::widgets::status_dot::status_dot;
 
-/// The height the window opens at for `mode` on a machine with `caps`:
-/// Figma's file layout, plus the View-only row and the platform note when
-/// shown, each allowing a wrapped line. The window then fits itself to its
-/// content on the first frame (`NotifierWindow::fit`).
-pub fn notifier_height(mode: &Mode, caps: Capabilities) -> Pixels {
+/// The height the window opens at for `mode`: Figma's file layout, plus the
+/// View-only row, the platform note and the screen notice when shown, each
+/// allowing wrapped lines. The window then fits itself to its content on the
+/// first frame (`NotifierWindow::fit`), and again when a notice appears.
+pub fn notifier_height(mode: &Mode, model: &AppModel) -> Pixels {
+    let caps = model.capabilities();
     let mut height = 148.;
     if *mode == Mode::RemoteControl {
         if caps.input {
@@ -36,6 +37,9 @@ pub fn notifier_height(mode: &Mode, caps: Capabilities) -> Pixels {
         }
         if caps.note.is_some() {
             height += 80.;
+        }
+        if model.screen_not_shared() {
+            height += 120.;
         }
     }
     px(height)
@@ -125,6 +129,25 @@ impl Render for NotifierWindow {
                 .flex_none()
                 .child(notice("limitation-alert", kind, t(cx, text), None, cx))
         });
+        // The viewer only hears that no frame comes; this side knows why.
+        let screen = (remote && model.screen_not_shared()).then(|| {
+            let hint = if cfg!(target_os = "macos") {
+                Text::ScreenRecordingNeeded
+            } else {
+                Text::CaptureFailedHint
+            };
+            div()
+                .id("screen-not-shared")
+                .test_support()
+                .flex_none()
+                .child(notice(
+                    "screen-not-shared-alert",
+                    NoticeKind::Error,
+                    t(cx, Text::ScreenNotShared),
+                    Some(t(cx, hint).into()),
+                    cx,
+                ))
+        });
         // Figma type: 12/16 small text, 14/20 for the peer name.
         let content = v_flex()
             .flex_none()
@@ -182,6 +205,7 @@ impl Render for NotifierWindow {
                             ),
                     ),
             )
+            .children(screen)
             .children(note)
             // A target that cannot inject is view-only already.
             .when(remote && caps.input, |this| {
