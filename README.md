@@ -1,17 +1,14 @@
 # Controlify
 
-**Serverless (P2P)** remote screen sharing, control and file transfer
-between computers on the same network. PySide6 (Qt 6) + stdlib sockets.
+**Serverless (P2P)** remote screen sharing, mouse and keyboard control and
+file transfer between computers on the same network.
 
-## Controlify 2.0 (Rust, in progress)
+Controlify 2.0 is written in Rust with a [GPUI](https://www.gpui.rs) UI and is
+still in progress. The connection is encrypted (Noise) and both sides confirm
+a 6-digit verification code. A computer is visible to others only while
+"Receive requests" is on.
 
-Controlify 2.0 is a rewrite in Rust with a [GPUI](https://www.gpui.rs) UI. It
-does the same job as 1.x (screen sharing, remote mouse and keyboard control,
-file transfer between computers on the same network), but the connection is
-encrypted (Noise) and both sides confirm a 6-digit verification code. A
-computer is visible to others only while "Receive requests" is on. The 2.0
-protocol is not compatible with 1.x. The 1.x Python app below stays in this
-repository until 2.0 ships.
+## Run
 
 ```bash
 cargo run -p controlify-app --release
@@ -37,63 +34,13 @@ Requirements:
 
 Tests: `cargo test --workspace`.
 
-## Controlify 1.x (Python)
-
-The sections below describe the current Python app.
-
-## Download
-
-Ready-made binaries (Windows / macOS / Linux) can be downloaded from the
-[Releases](../../releases) page. To run from source, see below.
-
-## How does it work?
-
-- On startup, each client announces itself to the LAN with a UDP broadcast;
-  the "Aktif Bilgisayarlarım" list is fed by these announcements. No server,
-  registration or internet connection is needed.
-- Once connected, a direct TCP session opens between the two clients: screen
-  images (JPEG), mouse events and file chunks flow over this single
-  connection with a length-prefixed binary protocol.
-
-## Requirements
-
-- [uv](https://docs.astral.sh/uv/) (manages the dependencies and the Python version automatically)
-
-## Usage
-
-```bash
-uv run app.py
-```
-
-On the first run, uv automatically installs the required Python version and
-all dependencies (PySide6, mss, pynput).
-
-Open the app on two computers on the same LAN; the IDs appear in the list.
-Double-click and start a session with "Bağlan".
-
-> On macOS, screen recording and mouse control need the "Screen Recording"
-> and "Accessibility" permissions in System Settings.
-
-## Test
-
-```bash
-uv run python tests/test_network.py
-```
-
-## Building a binary
-
-```bash
-uv run pyinstaller controlify.spec
-```
-
-The output goes under `dist/`. When a `v*` tag is pushed, GitHub Actions
-builds binaries for three platforms and adds them to the Release.
-
 ## Notes
 
-- Discovery uses UDP port 54545; the session port is taken dynamically from the operating system.
-- Connections are unencrypted and unauthenticated. Use them only on local
-  networks you trust.
+- Discovery uses UDP port 54545; sessions use TCP port 54546 (or a dynamic
+  port when it is taken).
+- Controlify 1.x was a Python (PySide6) app. It was removed on 2026-12-10 and
+  lives in the git history before that change. Its protocol is not
+  compatible with 2.0.
 
 ## Developers
 
