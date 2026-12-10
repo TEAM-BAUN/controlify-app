@@ -13,29 +13,38 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use controlify_net::msg::{MouseButton as WireButton, Msg};
 use controlify_platform::geometry::Letterbox;
 use controlify_platform::keymap::hid_from_os;
 use controlify_platform::rawkeys::{RawKey, RawKeyListener};
 use futures::StreamExt as _;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable, Global, KeyBinding,
     KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, Pixels, Point, ScrollEvent, Subscription, Task, TestSupportExt as _,
-    Window, actions, canvas, div, img,
+    Window, actions, canvas, div, img, px,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::input_tracker::{InputTracker, default_swap, fallback_hid, modifier_hids, scroll_lines};
 use crate::runtime::RuntimeCommand;
+use crate::text::{Text, fill, t};
 use crate::ui::model::{AppModel, FrameSlot};
 use crate::ui::theme::AppColors;
+use crate::ui::widgets::notice::{NoticeKind, notice};
 
 actions!(remote_surface, [RemoteTab, RemoteTabPrev]);
 
 const KEY_CONTEXT: &str = "RemoteSurface";
+
+/// How long the surface waits for the first frame before it says why one
+/// may not come (the other side may lack Screen Recording; it cannot tell).
+pub const NO_FRAME_NOTICE: Duration = Duration::from_secs(5);
 const HID_TAB: u16 = 0x2B;
 
 /// Marks the surface's key bindings as registered (once per app).
@@ -68,6 +77,9 @@ pub struct RemoteSurface {
     active: Arc<AtomicBool>,
     /// `None`: GPUI key events are used instead.
     raw_keys: Option<RawKeyListener>,
+    /// No frame came within [`NO_FRAME_NOTICE`] of opening.
+    frame_late: bool,
+    _frame_timer: Task<()>,
     _raw_loop: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -121,6 +133,13 @@ impl RemoteSurface {
                 }
             })
         });
+        let frame_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NO_FRAME_NOTICE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.frame_late = true;
+                cx.notify();
+            });
+        });
         RemoteSurface {
             model,
             slot,
@@ -131,6 +150,8 @@ impl RemoteSurface {
             bounds: Rc::new(Cell::new(Bounds::default())),
             active,
             raw_keys,
+            frame_late: false,
+            _frame_timer: frame_timer,
             _raw_loop: raw_loop,
             _subscriptions: subscriptions,
         }
@@ -313,6 +334,53 @@ impl RemoteSurface {
     }
 }
 
+impl RemoteSurface {
+    /// Before the first frame: "Waiting for the screen…", then after
+    /// [`NO_FRAME_NOTICE`] a notice with the likely cause.
+    fn render_waiting(&self, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        let content = if self.frame_late {
+            let name = self
+                .model
+                .read(cx)
+                .session()
+                .map(|s| s.peer().name.clone())
+                .unwrap_or_default();
+            div()
+                .id("no-screen")
+                .test_support()
+                .w(px(420.))
+                .child(notice(
+                    "no-screen-alert",
+                    NoticeKind::Warning,
+                    fill(t(cx, Text::NoScreenTitle), &[("name", &name)]),
+                    Some(t(cx, Text::NoScreenHint).into()),
+                    cx,
+                ))
+        } else {
+            div().id("waiting-for-screen").test_support().child(
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .line_height(px(20.))
+                    .text_color(theme.muted_foreground)
+                    .child(Spinner::new().color(theme.muted_foreground))
+                    .child(t(cx, Text::WaitingForScreen)),
+            )
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .child(content)
+    }
+}
+
 impl Focusable for RemoteSurface {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -322,6 +390,7 @@ impl Focusable for RemoteSurface {
 impl Render for RemoteSurface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.slot.read(cx).frame().cloned();
+        let waiting = frame.is_none().then(|| self.render_waiting(cx));
         let bounds = self.bounds.clone();
         let fallback = self.fallback_keys();
         let this = cx.entity().downgrade();
@@ -337,6 +406,7 @@ impl Render for RemoteSurface {
             .overflow_hidden()
             .bg(AppColors::get(cx).viewer_background())
             .children(frame.map(|frame| img(frame).size_full().object_fit(ObjectFit::Contain)))
+            .children(waiting)
             .child(
                 canvas(
                     move |b, _, _| bounds.set(b),

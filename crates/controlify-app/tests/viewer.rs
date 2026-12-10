@@ -11,6 +11,7 @@ use controlify_app::config::Config;
 use controlify_app::runtime::{Requester, RuntimeCommand, RuntimeEvent};
 use controlify_app::text::{I18n, Lang};
 use controlify_app::ui::model::AppModel;
+use controlify_app::ui::remote_surface::NO_FRAME_NOTICE;
 use controlify_app::ui::theme;
 use controlify_app::ui::viewer::ViewerWindow;
 use controlify_net::msg::{Mode, MonitorInfo, MouseButton, Msg, Quality, ViewOnlyReason};
@@ -58,6 +59,10 @@ fn frame(width: u32, height: u32) -> Bgra {
 /// A viewer for an active remote-control session with one monitor and a
 /// 1920×1080 frame. The window is sized so the surface is 800×800.
 fn open(cx: &mut TestAppContext) -> Opened {
+    open_with_frame(true, cx)
+}
+
+fn open_with_frame(with_frame: bool, cx: &mut TestAppContext) -> Opened {
     cx.update(gpui_kit::init);
     cx.update(theme::apply);
     cx.update(|cx| cx.set_global(I18n(Lang::En)));
@@ -78,8 +83,10 @@ fn open(cx: &mut TestAppContext) -> Opened {
         cx,
     );
     apply(&model, RuntimeEvent::Monitors(vec![monitor(7, true)]), cx);
-    port.frames.borrow_mut().push_back(frame(1920, 1080));
-    apply(&model, RuntimeEvent::FrameReady, cx);
+    if with_frame {
+        port.frames.borrow_mut().push_back(frame(1920, 1080));
+        apply(&model, RuntimeEvent::FrameReady, cx);
+    }
 
     let view_model = model.clone();
     let window = cx.open_window(
@@ -185,6 +192,42 @@ fn typing_sends_hid_keys(cx: &mut TestAppContext) {
             }),
         ]
     );
+}
+
+fn visible(o: &Opened, id: &'static str, cx: &mut TestAppContext) -> bool {
+    cx.update_window(o.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some_and(|e| e.visible())
+    })
+    .unwrap()
+}
+
+/// Until the first frame the surface says it is waiting; after
+/// `NO_FRAME_NOTICE` it explains what may be wrong on the other side.
+#[gpui_kit::test]
+fn waiting_for_the_first_frame(cx: &mut TestAppContext) {
+    let o = open_with_frame(false, cx);
+    assert!(visible(&o, "waiting-for-screen", cx));
+    assert!(!visible(&o, "no-screen", cx));
+
+    cx.executor().advance_clock(NO_FRAME_NOTICE);
+    cx.run_until_parked();
+    assert!(visible(&o, "no-screen", cx));
+    assert!(!visible(&o, "waiting-for-screen", cx));
+
+    o.port.frames.borrow_mut().push_back(frame(1920, 1080));
+    apply(&o.model, RuntimeEvent::FrameReady, cx);
+    assert!(!visible(&o, "no-screen", cx));
+    assert!(!visible(&o, "waiting-for-screen", cx));
+}
+
+#[gpui_kit::test]
+fn a_frame_in_time_shows_no_notice(cx: &mut TestAppContext) {
+    let o = open(cx);
+    assert!(!visible(&o, "waiting-for-screen", cx));
+    cx.executor().advance_clock(NO_FRAME_NOTICE);
+    cx.run_until_parked();
+    assert!(!visible(&o, "no-screen", cx));
 }
 
 fn key(hid_usage: u16, down: bool) -> RuntimeCommand {

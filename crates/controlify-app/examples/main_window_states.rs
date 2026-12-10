@@ -13,8 +13,9 @@
 //!
 //! The viewer over a synthetic 2560×1600 frame: `13:364` (two monitors,
 //! clipboard synced), `13:420` (view only, the target cannot inject, a Linux
-//! peer) and `19:877` (view only, stopped by the other side). Add `narrow`
-//! to resize the viewer to its 640 px minimum width once it is open.
+//! peer) and `19:877` (view only, stopped by the other side); `no-frame`:
+//! the viewer before its first frame (the notice follows after 5 s). Add
+//! `narrow` to resize the viewer to its 640 px minimum width once it is open.
 //!
 //! The session notifier on the controlled side: `13:469` (remote control
 //! with the Windows note, forced on every OS), `19:876` (remote control with
@@ -123,7 +124,9 @@ fn open_viewer(model: &gpui_kit::Entity<AppModel>, state: &str, narrow: bool, cx
             _ => None,
         };
         m.apply(RuntimeEvent::ViewOnly(reason), &mut intents, cx);
-        m.apply(RuntimeEvent::FrameReady, &mut intents, cx);
+        if state != "no-frame" {
+            m.apply(RuntimeEvent::FrameReady, &mut intents, cx);
+        }
     });
     WindowManager::execute(intents, model, cx);
     if narrow {
@@ -308,7 +311,7 @@ fn main() {
                 last_update_check: Some(controlify_app::update::now_unix()),
                 ..Config::defaults()
             };
-            let viewer = ["13:364", "13:420", "19:877"].contains(&state.as_str());
+            let viewer = ["13:364", "13:420", "19:877", "no-frame"].contains(&state.as_str());
             let port: Rc<dyn RuntimePort> = if offline {
                 Rc::new(Offline)
             } else {
