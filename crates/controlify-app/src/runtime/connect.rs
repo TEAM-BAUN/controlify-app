@@ -293,9 +293,13 @@ impl Coordinator {
         // A declined device or IP is turned away silently.
         let reason = if self.declined.is_ignored(&id, ip, now) {
             RejectReason::Declined
-        } else if !matches!(self.state, State::Idle) || self.listener.is_none() {
+        } else if !matches!(self.state, State::Idle | State::IncomingPending { .. })
+            || self.listener.is_none()
+        {
             RejectReason::Busy
         } else {
+            // A newer connection replaces one that never sent its `Request`.
+            self.drop_unapproved(false);
             let generation = self.next_generation();
             let (tx, frames, files) = (
                 self.tx.clone(),
@@ -590,7 +594,7 @@ impl Coordinator {
         self.stop_receiving(true);
     }
 
-    /// Answer timeout and request wait.
+    /// Answer timeout, code-check timeout and request wait.
     pub(super) fn check_state_deadline(&mut self, now: Instant) {
         if !self.state.deadline().is_some_and(|d| now >= d) {
             return;
@@ -601,6 +605,8 @@ impl Coordinator {
             session.close();
         }
         match state {
+            // It connected and never asked: ignore its IP like a decline.
+            State::IncomingPending { id, ip, .. } => self.declined.decline(&id, ip, now),
             State::Outgoing { name, .. } => self.fail(name, Failure::NoAnswer),
             State::Confirming { .. } => self.emit(RuntimeEvent::ConfirmCancelled),
             _ => {}

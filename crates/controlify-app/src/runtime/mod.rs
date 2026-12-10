@@ -305,7 +305,7 @@ struct Coordinator {
     tx: Sender<Input>,
     my_id: String,
     state: State,
-    /// Mirrors `state != Idle` into the listener and discovery.
+    /// Mirrors "neither idle nor only pending" into the listener and discovery.
     busy: bool,
     /// Generation of the newest session; events of older ones are dropped.
     generation: u64,
@@ -518,8 +518,11 @@ impl Coordinator {
         });
     }
 
+    /// A connection that has not sent its `Request` yet does not count as
+    /// busy: a newer one replaces it, so a silent connection cannot block
+    /// real requests.
     fn set_state(&mut self, state: State) {
-        let busy = !matches!(state, State::Idle);
+        let busy = !matches!(state, State::Idle | State::IncomingPending { .. });
         self.state = state;
         if busy == self.busy {
             return;

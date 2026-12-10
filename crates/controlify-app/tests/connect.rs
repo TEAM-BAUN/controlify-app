@@ -317,8 +317,12 @@ fn receive_window_expires() {
 }
 
 #[test]
-fn silent_connection_is_dropped_after_request_wait() {
-    let mut b = TestPeer::start(short_timing());
+fn silent_connection_is_dropped_and_its_ip_ignored() {
+    // Decline ignore longer than the receive window would leave.
+    let mut b = with_timing(|t| {
+        t.receive_window = Duration::from_secs(30);
+        t.decline_ignore = Duration::from_secs(2);
+    });
     let addr = b.receive();
     let (_session, events) = Session::connect(addr, &Identity::generate()).unwrap();
     assert_eq!(
@@ -327,10 +331,53 @@ fn silent_connection_is_dropped_after_request_wait() {
     );
     b.assert_none(Duration::from_millis(100), is_incoming);
 
-    // B is idle again: a real request gets a dialog, not Busy.
+    // Its IP (every test peer is 127.0.0.1) is turned away for a while.
+    let mut a = TestPeer::start(short_timing());
+    request(&a, addr);
+    assert_eq!(failed(&mut a, WAIT), Failure::Declined);
+    b.assert_none(Duration::from_millis(100), is_incoming);
+}
+
+/// A connection that has not sent its `Request` does not make this
+/// machine busy: a real request replaces it.
+#[test]
+fn pending_connection_does_not_make_the_receiver_busy() {
+    let mut b = with_timing(|t| {
+        t.request_wait = Duration::from_secs(10);
+        t.receive_window = Duration::from_secs(30);
+    });
+    let addr = b.receive();
+    let pending = silent_session(addr);
+
     let a = TestPeer::start(short_timing());
     request(&a, addr);
     b.wait_for(WAIT, is_incoming);
+    assert_closed_silently(&pending);
+}
+
+#[test]
+fn newer_pending_connection_replaces_the_older() {
+    let mut b = with_timing(|t| {
+        t.request_wait = Duration::from_secs(10);
+        t.receive_window = Duration::from_secs(30);
+    });
+    let addr = b.receive();
+    let first = silent_session(addr);
+    let (second, second_events) = Session::connect(addr, &Identity::generate()).unwrap();
+    assert_closed_silently(&first);
+    // The newer one is the pending session: its Request opens the dialog.
+    second
+        .send(Msg::Request {
+            mode: Mode::FileTransfer,
+            device_name: "second".into(),
+            os: "linux".into(),
+        })
+        .unwrap();
+    let RuntimeEvent::Incoming { from, .. } = b.wait_for(WAIT, is_incoming) else {
+        unreachable!()
+    };
+    assert_eq!(from.name, "second");
+    assert!(second_events.try_recv().is_err());
 }
 
 #[test]
