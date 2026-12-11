@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::io;
 use std::rc::Rc;
 
@@ -38,6 +40,10 @@ fn start_runtime(
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("Controlify {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     controlify_platform::monitor::enable_dpi_awareness();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let config_path = config_dir().join("config.json");
