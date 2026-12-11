@@ -47,7 +47,7 @@ $exe = Join-Path $root 'target\release\controlify.exe'
 # Smoke test. The GUI subsystem has no console, so read stdout through a file.
 $out = Join-Path $env:TEMP 'controlify-version.txt'
 $p = Start-Process -FilePath $exe -ArgumentList '--version' -RedirectStandardOutput $out -Wait -PassThru -NoNewWindow
-$got = (Get-Content -Raw $out).Trim()
+$got = "$(Get-Content -Raw $out)".Trim()
 if ($p.ExitCode -ne 0 -or $got -ne "Controlify $Version") { throw "--version printed '$got' (exit $($p.ExitCode)), expected 'Controlify $Version'" }
 
 $info = (Get-Item $exe).VersionInfo

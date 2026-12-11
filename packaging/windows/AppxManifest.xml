@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Template: msix.ps1 fills @NAME@, @PUBLISHER@, @PUBLISHER_DISPLAY_NAME@ and @VERSION@. -->
+<!-- Template: msix.ps1 fills the identity, publisher display name and version placeholders. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
