@@ -1,63 +1,48 @@
 # Controlify
 
-Aynı ağdaki bilgisayarlar arasında **sunucusuz (P2P)** uzaktan ekran paylaşımı,
-kontrol ve dosya transferi uygulaması. PySide6 (Qt 6) + stdlib soketleri.
+**Serverless (P2P)** remote screen sharing, mouse and keyboard control and
+file transfer between computers on the same network.
 
-## İndirme
+Controlify 2.0 is written in Rust with a [GPUI](https://www.gpui.rs) UI and is
+still in progress. The connection is encrypted (Noise) and both sides confirm
+a 6-digit verification code. A computer is visible to others only while
+"Receive requests" is on.
 
-Hazır binary'ler (Windows / macOS / Linux) [Releases](../../releases)
-sayfasından indirilebilir. Kaynak koddan çalıştırmak için aşağıya bakın.
-
-## Nasıl çalışır?
-
-- Her istemci açılışta LAN'a UDP broadcast ile kendini duyurur; "Aktif
-  Bilgisayarlarım" listesi bu duyurulardan beslenir. Sunucu, kayıt, internet
-  bağlantısı gerekmez.
-- Bağlantı kurulunca iki istemci arasında doğrudan TCP oturumu açılır: ekran
-  görüntüleri (JPEG), mouse olayları ve dosya parçaları bu tek bağlantı
-  üzerinden length-prefixed binary protokolle akar.
-
-## Gereksinimler
-
-- [uv](https://docs.astral.sh/uv/) (bağımlılıkları ve Python sürümünü otomatik yönetir)
-
-## Kullanımı
+## Run
 
 ```bash
-uv run app.py
+cargo run -p controlify-app --release
 ```
 
-İlk çalıştırmada uv gerekli Python sürümünü ve tüm bağımlılıkları (PySide6,
-mss, pynput) otomatik kurar.
+Requirements:
 
-Aynı LAN'daki iki bilgisayarda uygulamayı açın; ID'ler listede belirir,
-çift tıklayıp "Bağlan" ile oturum başlatın.
+- A stable Rust toolchain (`rust-toolchain.toml` pins the channel).
+- macOS: grant Screen Recording and Accessibility to the app (or to the
+  terminal you run it from) in System Settings. The app shows a guide on
+  first run.
+- Windows: nothing extra. Windows of elevated apps cannot be controlled
+  unless Controlify runs elevated too.
+- Linux: X11 is fully supported. Wayland can share the screen but cannot be
+  controlled. Install the build libraries first:
 
-> macOS'ta ekran kaydı ve mouse kontrolü için Sistem Ayarları'ndan
-> "Ekran Kaydı" ve "Erişilebilirlik" izinleri gerekir.
+  ```bash
+  sudo apt-get install -y libxcb1-dev libxrandr-dev libdbus-1-dev \
+    libpipewire-0.3-dev libwayland-dev libegl-dev libgbm-dev libclang-dev \
+    pkg-config libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+    libvulkan-dev libfontconfig-dev libfreetype-dev
+  ```
 
-## Test
+Tests: `cargo test --workspace`.
 
-```bash
-uv run python tests/test_network.py
-```
+## Notes
 
-## Binary derleme
+- Discovery uses UDP port 54545; sessions use TCP port 54546 (or a dynamic
+  port when it is taken).
+- Controlify 1.x was a Python (PySide6) app. It was removed on 2026-12-10 and
+  lives in the git history before that change. Its protocol is not
+  compatible with 2.0.
 
-```bash
-uv run pyinstaller controlify.spec
-```
-
-Çıktı `dist/` altına düşer. `v*` etiketi push'lanınca GitHub Actions üç
-platform için binary derleyip Release'e ekler.
-
-## Notlar
-
-- Keşif UDP 54545 portunu kullanır; oturum portu işletim sisteminden dinamik alınır.
-- Bağlantılar şifresiz ve kimlik doğrulamasızdır — yalnızca güvendiğiniz
-  yerel ağlarda kullanın.
-
-## Geliştirenler
+## Developers
 
 - Ahmet Yusuf Başaran
 - Yusufcan Günay
