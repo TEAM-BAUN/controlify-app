@@ -15,6 +15,12 @@ const DAY_SECS: u64 = 24 * 3600;
 /// This build's version.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
+/// False on Windows, where the Microsoft Store updates the app: there is no
+/// release check and no update UI.
+pub const fn self_updates() -> bool {
+    !cfg!(windows)
+}
+
 /// Where a found update is downloaded.
 pub fn release_page() -> String {
     format!("https://github.com/{REPO}/releases/latest")

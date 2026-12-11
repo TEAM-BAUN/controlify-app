@@ -22,7 +22,7 @@ use crate::text::{Lang, Text, fill, t};
 use crate::ui::WindowManager;
 use crate::ui::model::{AppModel, WindowIntent};
 use crate::ui::viewer::{QualityItem, quality_items};
-use crate::update::{CURRENT, release_page};
+use crate::update::{CURRENT, release_page, self_updates};
 
 /// Figma's control column.
 const CONTROL_WIDTH: f32 = 240.;
@@ -146,6 +146,15 @@ impl SettingsWindow {
     fn render_about(&self, cx: &App) -> AnyElement {
         let model = self.model.read(cx);
         let theme = cx.theme();
+        let version = div()
+            .text_sm()
+            .line_height(px(20.))
+            .font_medium()
+            .child(fill(t(cx, Text::AppVersion), &[("version", CURRENT)]));
+        // The Store updates the app: no last check and no Check now.
+        if !self_updates() {
+            return div().px_4().py_3().child(version).into_any_element();
+        }
         let hint = if let Some(version) = model.update_available() {
             div()
                 .id("version-available")
@@ -181,13 +190,7 @@ impl SettingsWindow {
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .child(
-                        div()
-                            .text_sm()
-                            .line_height(px(20.))
-                            .font_medium()
-                            .child(fill(t(cx, Text::AppVersion), &[("version", CURRENT)])),
-                    )
+                    .child(version)
                     .child(hint),
             )
             .child(
@@ -350,17 +353,19 @@ impl Render for SettingsWindow {
             cx,
         );
         let handle = self.model.clone();
-        let updates = row(
-            Text::CheckForUpdates,
-            Some(Text::CheckForUpdatesHint),
-            Switch::new("check-updates")
-                .checked(check_updates)
-                .accessibility_label(t(cx, Text::CheckForUpdates))
-                .on_change(move |on, _, cx| {
-                    handle.update(cx, |m, cx| m.set_check_updates(*on, cx));
-                }),
-            cx,
-        );
+        let updates = self_updates().then(|| {
+            row(
+                Text::CheckForUpdates,
+                Some(Text::CheckForUpdatesHint),
+                Switch::new("check-updates")
+                    .checked(check_updates)
+                    .accessibility_label(t(cx, Text::CheckForUpdates))
+                    .on_change(move |on, _, cx| {
+                        handle.update(cx, |m, cx| m.set_check_updates(*on, cx));
+                    }),
+                cx,
+            )
+        });
         v_flex()
             .size_full()
             .bg(theme.background)
@@ -388,7 +393,7 @@ impl Render for SettingsWindow {
                     .gap_6()
                     .child(section(Text::General, general, cx))
                     .child(section(Text::RemoteControl, vec![quality], cx))
-                    .child(section(Text::Updates, vec![updates], cx))
+                    .children(updates.map(|updates| section(Text::Updates, vec![updates], cx)))
                     .child(section(Text::About, vec![self.render_about(cx)], cx)),
             )
     }

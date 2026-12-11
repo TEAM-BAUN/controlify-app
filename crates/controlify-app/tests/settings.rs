@@ -14,6 +14,7 @@ use controlify_app::ui::main_window::MainWindow;
 use controlify_app::ui::model::AppModel;
 use controlify_app::ui::settings_window::SettingsWindow;
 use controlify_app::ui::theme;
+use controlify_app::update::self_updates;
 use fake_port::FakePort;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
@@ -179,15 +180,21 @@ fn language_switch_rerenders_turkish(cx: &mut TestAppContext) {
         assert_eq!(window.find("settings").label(), Some("Ayarlar"));
     })
     .unwrap();
-    cx.update_window(o.settings.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
-        assert_eq!(window.find("check-now").label(), Some("Şimdi denetle"));
-    })
-    .unwrap();
+    if self_updates() {
+        cx.update_window(o.settings.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("check-now").label(), Some("Şimdi denetle"));
+        })
+        .unwrap();
+    }
 }
 
 #[gpui_kit::test]
 fn update_switch_persists(cx: &mut TestAppContext) {
+    // The Store updates the app there: no update UI or check.
+    if !self_updates() {
+        return;
+    }
     let o = open(|m| m, cx);
     cx.update_window(o.settings.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -233,6 +240,10 @@ fn permissions_guide_shows_once_on_first_run(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn newer_release_shows_notice_in_main_window(cx: &mut TestAppContext) {
+    // The Store updates the app there: no update UI or check.
+    if !self_updates() {
+        return;
+    }
     let o = open(|m| m.with_update_fetch(|| Ok("v99.0.0".into())), cx);
     o.model.update(cx, |m, cx| m.check_for_updates(cx));
     cx.run_until_parked();
@@ -285,6 +296,10 @@ fn found_earlier(version: &str) -> Config {
 
 #[gpui_kit::test]
 fn saved_newer_version_shows_after_restart_without_fetch(cx: &mut TestAppContext) {
+    // The Store updates the app there: no update UI or check.
+    if !self_updates() {
+        return;
+    }
     let o = open_with(
         found_earlier("99.0.0"),
         |m| m.with_update_fetch(|| panic!("no check is due")),
@@ -342,6 +357,10 @@ fn saved_version_not_newer_is_ignored(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn check_finding_nothing_newer_clears_the_saved_version(cx: &mut TestAppContext) {
+    // The Store updates the app there: no update UI or check.
+    if !self_updates() {
+        return;
+    }
     let current = concat!("v", env!("CARGO_PKG_VERSION"));
     let o = open_with(
         Config {
@@ -355,4 +374,37 @@ fn check_finding_nothing_newer_clears_the_saved_version(cx: &mut TestAppContext)
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(o.model.read(cx).update_available(), None));
     assert_eq!(saved(&o.path).latest_version, None);
+}
+
+#[gpui_kit::test]
+fn update_check_follows_platform(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    let o = open(
+        move |m| {
+            m.with_update_fetch(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Ok("v99.0.0".into())
+            })
+        },
+        cx,
+    );
+    o.model.update(cx, |m, cx| m.startup_update_check(cx));
+    cx.run_until_parked();
+    let expected = usize::from(self_updates());
+    assert_eq!(count.load(Ordering::SeqCst), expected);
+}
+
+#[gpui_kit::test]
+fn settings_hides_update_controls_where_the_store_updates(cx: &mut TestAppContext) {
+    let o = open(|m| m, cx);
+    cx.update_window(o.settings.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.try_find("check-now").is_some(), self_updates());
+        assert_eq!(window.try_find("check-updates").is_some(), self_updates());
+    })
+    .unwrap();
 }

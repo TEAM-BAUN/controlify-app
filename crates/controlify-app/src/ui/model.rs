@@ -829,15 +829,19 @@ impl AppModel {
 
     /// At startup: checks for an update if enabled and 24 h have passed.
     pub fn startup_update_check(&mut self, cx: &mut Context<Self>) {
-        if self.config.check_updates && due(self.config.last_update_check, now_unix()) {
+        if update::self_updates()
+            && self.config.check_updates
+            && due(self.config.last_update_check, now_unix())
+        {
             self.check_for_updates(cx);
         }
     }
 
     /// Asks GitHub for the latest release on the background executor. A
-    /// failure is logged and shown only in Settings.
+    /// failure is logged and shown only in Settings. Does nothing where the
+    /// Store updates the app.
     pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        if self.update_checking {
+        if self.update_checking || !update::self_updates() {
             return;
         }
         self.update_checking = true;
@@ -879,8 +883,12 @@ impl AppModel {
 
     /// A newer release's version (`2.1.0`) from the last successful check,
     /// also one saved by an earlier run. A saved version this build is not
-    /// older than (the app was updated since) is ignored.
+    /// older than (the app was updated since) is ignored. Always `None` where
+    /// the Store updates the app, so no notice is shown.
     pub fn update_available(&self) -> Option<&str> {
+        if !update::self_updates() {
+            return None;
+        }
         self.config
             .latest_version
             .as_deref()

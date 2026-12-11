@@ -1,4 +1,4 @@
-use controlify_app::update::{REPO, due, fetch_latest, newer_than};
+use controlify_app::update::{REPO, due, fetch_latest, newer_than, self_updates};
 use semver::Version;
 
 #[test]
@@ -45,4 +45,10 @@ fn fetch_latest_live() {
     if let Ok(tag) = tag {
         assert!(!tag.is_empty());
     }
+}
+
+#[test]
+fn self_updates_everywhere_but_windows() {
+    // The Microsoft Store updates the Windows app.
+    assert_eq!(self_updates(), !cfg!(windows));
 }
