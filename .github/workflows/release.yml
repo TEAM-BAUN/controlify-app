@@ -6,6 +6,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: [packaging] # temporary: dry run before release.yml reaches master
   workflow_dispatch:
 
 permissions:
@@ -25,7 +26,7 @@ jobs:
       - id: version
         shell: bash # -o pipefail: a failed `cargo metadata` must fail the step
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             packaging/check-version.sh "$GITHUB_REF_NAME"
             version="${GITHUB_REF_NAME#v}"
           else
