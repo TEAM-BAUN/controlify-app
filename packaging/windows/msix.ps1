@@ -54,6 +54,16 @@ $info = (Get-Item $exe).VersionInfo
 if (-not $info.FileVersion -or -not $info.FileVersion.StartsWith($Version)) { throw "FileVersion is '$($info.FileVersion)', expected $Version" }
 if ($info.ProductName -ne 'Controlify') { throw "ProductName is '$($info.ProductName)', expected Controlify" }
 
+# The CRT is linked statically (.cargo/config.toml): the MSIX ships no VC++ runtime.
+# dumpbin is in the MSVC toolset that cargo just linked with; vswhere finds it.
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$found = @(& $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe')
+if ($LASTEXITCODE -ne 0 -or -not $found) { throw 'dumpbin.exe not found' }
+$dumpbin = $found[0]
+$deps = & $dumpbin /nologo /dependents $exe | Out-String
+if ($LASTEXITCODE -ne 0) { throw "dumpbin failed ($LASTEXITCODE)" }
+if ($deps -match '(?i)vcruntime\d*(_\d+)?\.dll') { throw "exe imports the VC++ runtime ($($Matches[0])); the static CRT is missing" }
+
 # Manifest from gpui-pre's `windows-manifest` feature (resource ID 1).
 $mt = Find-SdkTool 'mt.exe'
 $exeManifest = Join-Path $env:TEMP 'controlify.manifest'
