@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Controlify
+Comment=LAN screen sharing, remote control and file transfer
+Exec=controlify
+Icon=controlify
+Categories=Network;RemoteAccess;

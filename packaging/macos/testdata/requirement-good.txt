@@ -1,0 +1,2 @@
+Executable=/Users/runner/work/controlify-app/controlify-app/dist/Controlify.app/Contents/MacOS/controlify
+designated => identifier "com.controlify.app" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = ABCDE12345
