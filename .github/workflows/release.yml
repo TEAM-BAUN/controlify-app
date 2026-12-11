@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - id: version
+        shell: bash # -o pipefail: a failed `cargo metadata` must fail the step
         run: |
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             packaging/check-version.sh "$GITHUB_REF_NAME"
