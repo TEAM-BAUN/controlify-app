@@ -27,6 +27,10 @@ Without `MACOS_CERTIFICATE` the DMG is signed ad hoc and not notarized, and the 
 
 Variables (not secrets), read by `windows/msix.ps1`: `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER`, `MSIX_PUBLISHER_DISPLAY_NAME`, copied exactly from Partner Center > App identity (Package/Identity/Name, Package/Identity/Publisher, Package/Properties/PublisherDisplayName).
 
+## Signing team
+
+macOS Screen Recording and Accessibility grants are tied to the app's designated requirement: the bundle ID `com.controlify.app` plus the Developer ID Team ID. Sign every release with the same Apple developer team. Switching teams makes every user re-grant both permissions, and until they do the app silently cannot capture the screen or control input. Decide the team before the first signed release.
+
 ## Release steps
 
 1. Set the same new version in `crates/controlify-net/Cargo.toml`, `crates/controlify-platform/Cargo.toml` (also its `controlify-net` dependency) and `crates/controlify-app/Cargo.toml` (also its path dependencies), run `cargo check` so `Cargo.lock` follows, and commit.
