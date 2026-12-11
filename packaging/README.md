@@ -25,13 +25,17 @@ Secrets (macOS signing and notarization, read by `macos/bundle.sh`):
 
 Without `MACOS_CERTIFICATE` the DMG is signed ad hoc and not notarized, and the workflow drafts no release.
 
+Variable (not a secret), read by `macos/bundle.sh`: `MACOS_TEAM_ID`, the 10-character Apple Team ID of the signing team (Apple Developer > Membership details). A signed build fails unless it is set, the team in `MACOS_SIGNING_IDENTITY` equals it, and the app's designated requirement names it. Changing it means every user re-grants Screen Recording and Accessibility (see [Signing team](#signing-team)).
+
 Variables (not secrets), read by `windows/msix.ps1`: `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER`, `MSIX_PUBLISHER_DISPLAY_NAME`, copied exactly from Partner Center > App identity (Package/Identity/Name, Package/Identity/Publisher, Package/Properties/PublisherDisplayName).
 
 ## Signing team
 
-macOS Screen Recording and Accessibility grants are tied to the app's designated requirement: the bundle ID `com.controlify.app` plus the Developer ID Team ID. Sign every release with the same Apple developer team. Switching teams makes every user re-grant both permissions, and until they do the app silently cannot capture the screen or control input. Decide the team before the first signed release.
+macOS Screen Recording and Accessibility grants are tied to the app's designated requirement: the bundle ID `com.controlify.app` plus the Developer ID Team ID. Sign every release with the same Apple developer team. Switching teams makes every user re-grant both permissions, and until they do the app silently cannot capture the screen or control input. Decide the team before the first signed release. `MACOS_TEAM_ID` pins it: replacing the signing secrets with another team's fails the build until the variable is changed on purpose.
 
 ## Release steps
+
+Before the first tag: set every secret and variable above, then run the Release workflow by hand on `master` (Actions > Release > Run workflow). That run signs and notarizes the DMG but drafts nothing. Download its `macos` artifact and check the DMG with `spctl -a -vv -t open --context context:primary-signature Controlify-<version>-macos-universal.dmg` and `xcrun stapler validate Controlify-<version>-macos-universal.dmg`, then mount it and run `spctl -a -vv /Volumes/Controlify/Controlify.app` (expect `accepted` and `source=Notarized Developer ID`). Tag only after both pass.
 
 1. Set the same new version in `crates/controlify-net/Cargo.toml`, `crates/controlify-platform/Cargo.toml` (also its `controlify-net` dependency) and `crates/controlify-app/Cargo.toml` (also its path dependencies), run `cargo check` so `Cargo.lock` follows, and commit.
 2. Tag the commit `vX.Y.Z` and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `version` job fails unless the tag is `v` plus the `controlify-app` version (`check-version.sh`).
