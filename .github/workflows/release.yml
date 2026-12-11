@@ -6,7 +6,6 @@ name: Release
 on:
   push:
     tags: ['v*']
-    branches: [packaging] # temporary: dry run before release.yml reaches master
   workflow_dispatch:
 
 permissions:
