@@ -8,7 +8,22 @@ still in progress. The connection is encrypted (Noise) and both sides confirm
 a 6-digit verification code. A computer is visible to others only while
 "Receive requests" is on.
 
-## Run
+## Install
+
+Packages are on the GitHub releases page.
+
+- macOS 12.3 or later: download the `.dmg`, drag Controlify to Applications
+  and run it from there. On first run, grant Screen Recording and
+  Accessibility; the app opens a guide.
+- Windows: Microsoft Store (listing pending).
+- Linux (x86_64, glibc 2.39 or later: Ubuntu 24.04+, Debian 13+, Fedora
+  40+): make the AppImage executable (`chmod +x Controlify-*.AppImage`) and
+  run it. It needs Vulkan and the FUSE 2 library (`libfuse2`, named
+  `libfuse2t64` on Ubuntu 24.04); without FUSE, run it with
+  `--appimage-extract-and-run`. On Wayland, the computer can share its screen
+  but cannot be controlled.
+
+## Run from source
 
 ```bash
 cargo run -p controlify-app --release

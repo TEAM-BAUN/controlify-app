@@ -7,3 +7,41 @@
 Justification for the `runFullTrust` restricted capability:
 
 > Controlify is a LAN screen sharing and remote control app. It captures the screen with Windows Graphics Capture and injects the remote user's mouse and keyboard input with SendInput, which needs a full-trust desktop process.
+
+## Secrets and variables
+
+Set these in the GitHub repository settings (Settings > Secrets and variables > Actions). The release workflow (`.github/workflows/release.yml`) passes each one only to the step that uses it.
+
+Secrets (macOS signing and notarization, read by `macos/bundle.sh`):
+
+| Secret | Where it comes from |
+| --- | --- |
+| `MACOS_CERTIFICATE` | The Developer ID Application certificate with its private key, exported from Keychain Access as a `.p12`. Export it with its certificate chain (the Developer ID intermediate certificate). Store it base64-encoded on one line: `base64 -i cert.p12 \| pbcopy`. |
+| `MACOS_CERTIFICATE_PASSWORD` | The password chosen when exporting the `.p12`. |
+| `MACOS_SIGNING_IDENTITY` | The certificate's full name, `Developer ID Application: <name> (<TEAMID>)` (`security find-identity -v -p codesigning`). |
+| `APPLE_NOTARIZATION_KEY` | An App Store Connect API key (Users and Access > Integrations > App Store Connect API), downloaded once as `AuthKey_<id>.p8`, base64-encoded on one line: `base64 -i AuthKey_<id>.p8 \| pbcopy`. |
+| `APPLE_NOTARIZATION_KEY_ID` | That key's Key ID. |
+| `APPLE_NOTARIZATION_ISSUER_ID` | The Issuer ID shown above the key list. |
+
+Without `MACOS_CERTIFICATE` the DMG is signed ad hoc and not notarized, and the workflow drafts no release.
+
+Variables (not secrets), read by `windows/msix.ps1`: `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER`, `MSIX_PUBLISHER_DISPLAY_NAME`, copied exactly from Partner Center > App identity (Package/Identity/Name, Package/Identity/Publisher, Package/Properties/PublisherDisplayName).
+
+## Release steps
+
+1. Set the same new version in `crates/controlify-net/Cargo.toml`, `crates/controlify-platform/Cargo.toml` (also its `controlify-net` dependency) and `crates/controlify-app/Cargo.toml` (also its path dependencies), run `cargo check` so `Cargo.lock` follows, and commit.
+2. Tag the commit `vX.Y.Z` and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `version` job fails unless the tag is `v` plus the `controlify-app` version (`check-version.sh`).
+3. The workflow builds the three packages and, when the DMG is signed and notarized, drafts a GitHub release with the DMG, the AppImage and `SHA256SUMS`.
+4. Check the draft: download each file, compare it with `SHA256SUMS`, install the DMG on a Mac and the AppImage on Linux and start them.
+5. Publish the draft.
+6. Download the `windows` artifact from the workflow run and upload the `.msix` to Partner Center (the app's submission > Packages). When asked about the `runFullTrust` restricted capability, use the justification above.
+
+A manual run (Actions > Release > Run workflow) is a dry run: it builds and uploads the three packages as workflow artifacts and drafts nothing.
+
+## Local runs
+
+- `check-version.sh vX.Y.Z` checks a tag against the crate version; `test-check-version.sh` tests it.
+- `macos/bundle.sh <version>` on macOS builds `dist/Controlify-<version>-macos-universal.dmg` (both Rust targets installed: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`). Without the signing variables it signs ad hoc and prints `UNSIGNED BUILD`. `macos/test.sh` tests its signature check.
+- `windows/msix.ps1 -Version <version>` on Windows, see above.
+- `linux/appimage.sh <version>` on x86_64 Linux builds `dist/Controlify-<version>-x86_64.AppImage`. It needs the CI apt list plus `libfuse2t64` (`libfuse2` before Ubuntu 24.04), `file` and `desktop-file-utils`. The release builds it on Ubuntu 24.04, so the AppImage needs glibc 2.39 or later (Ubuntu 24.04+, Debian 13+, Fedora 40+); Ubuntu 22.04 cannot build it (xcap's PipeWire bindings need newer headers).
+- `icons.sh` regenerates every icon from `assets/logo/logo.svg`.
