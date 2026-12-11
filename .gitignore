@@ -22,3 +22,6 @@ AGENTS.md
 
 # Rust
 /target
+
+# Packaging output
+/dist

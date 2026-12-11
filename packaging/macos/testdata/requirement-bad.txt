@@ -1,0 +1,2 @@
+Executable=/Users/runner/work/controlify-app/controlify-app/dist/Controlify.app/Contents/MacOS/controlify
+designated => cdhash H"8d1a5b0e4f3c2a1b9e8d7c6b5a4f3e2d1c0b9a87"
