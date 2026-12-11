@@ -1,20 +1,36 @@
 #!/bin/bash
 # Builds dist/Controlify-<version>-macos-universal.dmg.
-# Signed mode (MACOS_CERTIFICATE set): Developer ID signature, notarization, stapling.
+# Signed mode (MACOS_CERTIFICATE set): Developer ID signature from team MACOS_TEAM_ID, notarization, stapling.
 # Ad hoc mode (MACOS_CERTIFICATE empty): ad hoc signature, no notarization, no keychain changes.
 # Never add `set -x`: the signed mode handles secrets.
 set -euo pipefail
 
-# check_requirement <signing identity> < `codesign -d -r-` output
-# Fails unless the designated requirement names our bundle ID and the identity's team ID.
-check_requirement() {
-  local identity="$1" team out
-  team="${identity##*(}"
-  team="${team%)}"
-  if ! [[ "$team" =~ ^[A-Z0-9]{10}$ ]]; then
-    echo "error: no team ID in signing identity" >&2
+# check_team_id <team ID>: fails unless it looks like an Apple team ID.
+check_team_id() {
+  if ! [[ "$1" =~ ^[A-Z0-9]{10}$ ]]; then
+    echo "error: \"$1\" is not a 10-character Apple team ID" >&2
     return 1
   fi
+}
+
+# check_identity_team <signing identity> <team ID>
+# Fails unless the identity, `Developer ID Application: <name> (<TEAMID>)`, belongs to the team.
+check_identity_team() {
+  local identity="$1" team
+  check_team_id "$2" || return 1
+  team="${identity##*(}"
+  team="${team%)}"
+  if [[ "$identity" != *"($team)" || "$team" != "$2" ]]; then
+    echo "error: signing identity is not from team $2 (MACOS_TEAM_ID)" >&2
+    return 1
+  fi
+}
+
+# check_requirement <team ID> < `codesign -d -r-` output
+# Fails unless the designated requirement names our bundle ID and the team ID.
+check_requirement() {
+  local team="$1" out
+  check_team_id "$team" || return 1
   out="$(cat)"
   if ! grep -qF 'identifier "com.controlify.app"' <<< "$out"; then
     echo "error: designated requirement lacks identifier \"com.controlify.app\"" >&2
@@ -50,14 +66,25 @@ trap cleanup EXIT
 signed=0
 if [[ -n "${MACOS_CERTIFICATE:-}" ]]; then
   signed=1
-  : "${MACOS_CERTIFICATE_PASSWORD:?}" "${MACOS_SIGNING_IDENTITY:?}"
-  : "${APPLE_NOTARIZATION_KEY:?}" "${APPLE_NOTARIZATION_KEY_ID:?}" "${APPLE_NOTARIZATION_ISSUER_ID:?}"
+  # Not `${X:?}`: bash 3.2 (macOS /bin/bash) exits 0 from that error once an EXIT trap is set.
+  # MACOS_TEAM_ID is a repository variable that pins the team, so swapping every secret to another team still fails.
+  for name in MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY APPLE_NOTARIZATION_KEY \
+    APPLE_NOTARIZATION_KEY_ID APPLE_NOTARIZATION_ISSUER_ID MACOS_TEAM_ID; do
+    if [[ -z "${!name:-}" ]]; then
+      echo "error: $name is required for a signed build" >&2
+      exit 1
+    fi
+  done
+  check_identity_team "$MACOS_SIGNING_IDENTITY" "$MACOS_TEAM_ID"
 fi
 
 # 1-2. Universal release binary.
 targets="aarch64-apple-darwin x86_64-apple-darwin"
 for target in $targets; do
-  MACOSX_DEPLOYMENT_TARGET=12.3 cargo build --release --locked -p controlify-app --target "$target"
+  # Build scripts and proc macros run inside cargo: keep the signing secrets out of their reach.
+  env -u MACOS_CERTIFICATE -u MACOS_CERTIFICATE_PASSWORD -u MACOS_SIGNING_IDENTITY \
+    -u APPLE_NOTARIZATION_KEY -u APPLE_NOTARIZATION_KEY_ID -u APPLE_NOTARIZATION_ISSUER_ID \
+    MACOSX_DEPLOYMENT_TARGET=12.3 cargo build --release --locked -p controlify-app --target "$target"
 done
 
 # 3. App bundle.
@@ -98,7 +125,7 @@ fi
 "${sign[@]}" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 if (( signed )); then
-  codesign -d -r- "$app" 2>&1 | check_requirement "$MACOS_SIGNING_IDENTITY"
+  codesign -d -r- "$app" 2>&1 | check_requirement "$MACOS_TEAM_ID"
 fi
 
 # 7-8. DMG with the app and an /Applications link, then sign it.
