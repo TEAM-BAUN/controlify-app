@@ -44,6 +44,7 @@ fn main() {
         println!("Controlify {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // gpui-pre's embedded manifest sets DPI awareness first; this call is a fallback no-op.
     controlify_platform::monitor::enable_dpi_awareness();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let config_path = config_dir().join("config.json");
