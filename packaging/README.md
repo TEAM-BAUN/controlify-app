@@ -45,3 +45,7 @@ A manual run (Actions > Release > Run workflow) is a dry run: it builds and uplo
 - `windows/msix.ps1 -Version <version>` on Windows, see above.
 - `linux/appimage.sh <version>` on x86_64 Linux builds `dist/Controlify-<version>-x86_64.AppImage`. It needs the CI apt list plus `libfuse2t64` (`libfuse2` before Ubuntu 24.04), `file` and `desktop-file-utils`. The release builds it on Ubuntu 24.04, so the AppImage needs glibc 2.39 or later (Ubuntu 24.04+, Debian 13+, Fedora 40+); Ubuntu 22.04 cannot build it (xcap's PipeWire bindings need newer headers).
 - `icons.sh` regenerates every icon from `assets/logo/logo.svg`.
+
+## Action pins
+
+`.github/workflows/release.yml` pins every action to a full commit SHA, with the version in a trailing comment, and uses no cache, because the macOS job holds the signing secrets. To bump a pin, take the commit of the new tag (`gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`) and update the SHA and the comment together. For `dtolnay/rust-toolchain`, pin a commit on its `master` branch (keep `toolchain: stable`): the `stable` branch tip is not in master's history and is eventually garbage-collected.
